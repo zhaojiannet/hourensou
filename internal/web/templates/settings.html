@@ -1,0 +1,185 @@
+{{define "body"}}{{$l := .L}}{{with .Body}}{{$p := .}}
+<div class="mx-auto flex max-w-3xl flex-col gap-10">
+{{template "setHead" (dict "L" $l "Cur" "general" "Hint" ($l.T "set_intro"))}}
+
+<section class="flex scroll-mt-20 flex-col gap-3" id="projects">
+<div><h2 class="{{c "subhead"}}">{{$l.T "set_projects"}}</h2><p class="{{c "muted"}}">{{$l.T "set_projects_hint"}}</p></div>
+{{- template "setNotice" (dict "P" $p "Here" "projects")}}
+<form class="flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/settings/projects">
+{{- if .Included}}
+<ul class="{{c "divide"}} border-y {{c "line"}}">{{range .Included}}{{template "projRow" (dict "P" . "L" $l)}}{{end}}</ul>
+{{- else}}
+<p class="{{c "muted"}}">{{$l.T "set_no_projects"}}</p>
+{{- end}}
+{{- if .Excluded}}
+<details class="group/ex">
+<summary class="flex cursor-pointer list-none items-center gap-1.5 font-medium [&::-webkit-details-marker]:hidden">{{template "icon-chevron" "text-zinc-400 transition-transform group-open/ex:rotate-90"}}{{$l.T "set_excluded"}}<span class="{{c "muted"}} font-normal tabular-nums">{{len .Excluded}}</span></summary>
+<p class="mt-1 {{c "small"}} {{c "muted"}}">{{$l.T "set_excluded_hint"}}</p>
+<ul class="mt-3 {{c "divide"}} border-y {{c "line"}}">{{range .Excluded}}{{template "projRow" (dict "P" . "L" $l)}}{{end}}</ul>
+</details>
+{{- end}}
+<div class="flex justify-end"><button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "set_save"}}</button></div>
+</form>
+{{- /* 项目行在保存表单里面，表单不能嵌套，删除按钮用 form 属性提交这个表单 */}}
+{{- if .Excluded}}<form id="delete-project" method="post" action="{{$l.Base}}/settings/project/delete" data-confirm="{{$l.T "set_delete_project_confirm"}}"></form>{{end}}
+<div class="mt-3"><h3 class="font-medium">{{$l.T "set_private"}}</h3><p class="{{c "muted"}}">{{$l.T "set_private_hint"}}</p></div>
+{{- if .Private}}
+<ul class="{{c "panel"}} {{c "divide"}}">{{range .Private}}<li class="flex items-center justify-between gap-4 px-4 py-3 sm:px-6">
+<div class="min-w-0"><a class="{{c "title"}}" href="{{$l.Base}}/task/{{.ID}}">{{.Title}}</a><p class="{{c "small"}} {{c "muted"}}">{{.Project}}</p></div>
+<form class="shrink-0" method="post" action="{{$l.Base}}/task/{{.ID}}/publish"><button class="{{c "secondary"}}" type="submit">{{$l.T "set_publish"}}</button></form></li>{{end}}</ul>
+{{- else}}
+<p class="{{c "panel"}} px-6 py-4 {{c "muted"}}">{{$l.T "set_no_private"}}</p>
+{{- end}}
+</section>
+
+<section class="flex scroll-mt-20 flex-col gap-3 border-t {{c "line"}} pt-10" id="labels">
+<div><h2 class="{{c "subhead"}}">{{$l.T "set_labels"}}</h2><p class="{{c "muted"}}">{{$l.T "set_labels_hint"}}</p></div>
+{{- template "setNotice" (dict "P" $p "Here" "labels")}}
+{{- if .Labels}}
+<form class="flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/settings/labels" data-labels>
+<ul class="{{c "divide"}} border-y {{c "line"}}">{{range .Labels}}<li class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 py-2.5 sm:grid-cols-[auto_minmax(0,1fr)_5rem]">
+<input class="size-4" type="checkbox" name="pick" value="{{.Name}}" aria-label="{{$l.T "set_label_pick" "name" .Name}}">
+<input type="hidden" name="label" value="{{.Name}}">
+<input class="{{c "field"}} h-9" type="text" name="name:{{.Name}}" value="{{.Name}}" required maxlength="100" aria-label="{{$l.T "f_source"}} {{.Name}}">
+<span class="{{c "muted"}} col-start-2 tabular-nums sm:col-start-auto sm:text-right">{{$l.T "set_label_n" "n" .N}}</span></li>{{end}}</ul>
+{{- /* 保存放在最前：在名字框里按回车提交的是表单里第一个提交按钮 */}}
+<div class="flex flex-wrap items-center gap-3">
+<button class="{{c "primary"}} order-last ml-auto px-4 py-2" type="submit">{{$l.T "set_save"}}</button>
+<button class="{{c "secondary"}} disabled:cursor-not-allowed disabled:opacity-50" type="button" data-merge data-pick-min="2" disabled>{{$l.T "set_label_merge"}}</button>
+<button class="{{c "danger"}} disabled:cursor-not-allowed disabled:opacity-50" type="submit" formaction="{{$l.Base}}/settings/labels/delete" formnovalidate data-confirm="{{$l.T "set_label_delete_confirm"}}" data-pick-min="1" disabled>{{$l.T "set_label_delete"}}</button>
+</div>
+<dialog class="m-auto w-96 max-w-[calc(100vw-2rem)] rounded-lg bg-white p-6 text-zinc-950 shadow-lg ring-1 ring-zinc-950/10 backdrop:bg-zinc-950/25 dark:bg-zinc-900 dark:text-white dark:ring-white/10" aria-labelledby="merge-title">
+<div class="flex flex-col gap-4">
+<div><h3 class="font-medium" id="merge-title">{{$l.T "set_label_keep"}}</h3><p class="{{c "muted"}}">{{$l.T "set_label_keep_hint"}}</p></div>
+<fieldset class="flex flex-col gap-2" aria-labelledby="merge-title" data-keep></fieldset>
+<div class="{{c "actions"}}"><button class="{{c "secondary"}}" type="button" data-close>{{$l.T "edit_cancel"}}</button>
+<button class="{{c "primary"}} px-4 py-2" type="submit" formaction="{{$l.Base}}/settings/labels/merge" formnovalidate>{{$l.T "set_label_merge"}}</button></div>
+</div>
+</dialog>
+</form>
+{{- else}}
+<p class="{{c "muted"}}">{{$l.T "set_no_labels"}}</p>
+{{- end}}
+</section>
+<section class="flex scroll-mt-20 flex-col gap-3 border-t {{c "line"}} pt-10" id="connect">
+<div><h2 class="{{c "subhead"}}">{{$l.T "set_connect"}}</h2><p class="{{c "muted"}}">{{$l.T "conn_hint"}}</p></div>
+<ul class="{{c "panel"}} {{c "divide"}}">
+{{template "connRow" (dict "L" $l "Key" "gh" "Icon" "pushes" "Name" "GitHub" "S" .GH)}}
+{{template "connRow" (dict "L" $l "Key" "cf" "Icon" "builds" "Name" "Cloudflare" "S" .CF)}}
+</ul>
+</section>
+
+<section class="flex scroll-mt-20 flex-col gap-3 border-t {{c "line"}} pt-10" id="summarize">
+<h2 class="{{c "subhead"}}">{{$l.T "set_summarize"}}</h2>
+{{- template "setNotice" (dict "P" $p "Here" "summarize")}}
+<form class="flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/settings/summarize">
+<label class="flex items-start gap-3"><input class="mt-1 size-4" type="checkbox" name="on"{{if not .Off}} checked{{end}}><span><span class="font-medium">{{$l.T "set_sum_on"}}</span><span class="block {{c "muted"}}">{{$l.T "set_sum_on_hint"}}</span></span></label>
+<div class="grid gap-5 sm:grid-cols-3">
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "set_model"}}</span>
+<select class="{{c "field"}} h-9" name="model">{{$m := .Model}}{{range .Models}}<option value="{{.}}"{{if eq . $m}} selected{{end}}>{{$l.T (printf "set_model_%s" .)}}</option>{{end}}</select></label>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "set_idle"}}</span>
+<span class="flex items-center gap-2"><input class="{{c "field"}} h-9 w-20 tabular-nums" type="number" name="idle" min="1" max="{{.MaxIdle}}" value="{{.Idle}}" required><span class="{{c "muted"}}">{{$l.T "set_idle_unit"}}</span></span></label>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "set_review_hour"}}</span>
+<select class="{{c "field"}} h-9 tabular-nums" name="review_hour">{{$h := .ReviewHour}}{{range .Hours}}<option value="{{.}}"{{if eq . $h}} selected{{end}}>{{printf "%02d:00" .}}</option>{{end}}</select></label>
+</div>
+<p class="{{c "muted"}}">{{$l.T "set_review_hint"}}</p>
+{{- /* 复查按钮借这个表单提交到另一个地址，复查不读表单里的值 */}}
+<div class="{{c "actions"}}"><button class="{{c "secondary"}} px-4 py-2" type="submit" formaction="{{$l.Base}}/settings/review" formnovalidate>{{$l.T "set_review_now"}}</button><button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "set_save"}}</button></div>
+</form>
+<details class="group/jobs {{c "panel"}}">
+<summary class="flex cursor-pointer list-none items-center gap-1.5 px-4 py-3 font-medium sm:px-6 [&::-webkit-details-marker]:hidden">{{template "icon-chevron" "text-zinc-400 transition-transform group-open/jobs:rotate-90"}}{{$l.T "set_jobs"}}<span class="{{c "muted"}} font-normal tabular-nums">{{len .Jobs}}</span></summary>
+{{- if .Jobs}}
+<ul class="border-t {{c "line"}} px-4 py-3 font-mono {{c "small"}} sm:px-6">{{range .Jobs}}<li class="truncate py-0.5" title="{{.}}">{{.}}</li>{{end}}</ul>
+{{- else}}
+<p class="border-t {{c "line"}} px-4 py-3 sm:px-6 {{c "muted"}}">{{$l.T "set_no_jobs"}}</p>
+{{- end}}
+</details>
+<div class="mt-3"><h3 class="font-medium">{{$l.T "set_corr"}}</h3><p class="{{c "muted"}}">{{$l.T "set_corr_hint"}}</p></div>
+{{- if .Corrections}}
+<ul class="{{c "panel"}} {{c "divide"}}">{{range .Corrections}}<li class="flex items-start justify-between gap-4 px-4 py-3 sm:px-6">
+<div class="min-w-0"><p class="{{c "small"}} {{c "muted"}} tabular-nums">{{.At}} · {{.Project}}</p>
+<p class="mt-1"><span class="{{c "muted"}}">{{$l.T "set_corr_before"}}</span> {{.Before}}</p>
+<p><span class="{{c "muted"}}">{{$l.T "set_corr_after"}}</span> {{.After}}</p>
+{{- with .Note}}<p class="mt-1 {{c "waitLine"}}">{{.}}</p>{{end}}</div>
+<form class="shrink-0" method="post" action="{{$l.Base}}/settings/correction/{{.ID}}/delete"><button class="{{c "danger"}}" type="submit">{{$l.T "set_delete"}}</button></form></li>{{end}}</ul>
+{{- else}}
+<p class="{{c "panel"}} px-6 py-4 {{c "muted"}}">{{$l.T "set_no_corr"}}</p>
+{{- end}}
+</section>
+
+<section class="flex scroll-mt-20 flex-col gap-3 border-t {{c "line"}} pt-10" id="langs">
+<h2 class="{{c "subhead"}}">{{$l.T "set_langs"}}</h2>
+{{- template "setNotice" (dict "P" $p "Here" "langs")}}
+<form class="flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/settings/langs">
+<fieldset class="flex flex-col gap-1.5"><legend class="font-medium">{{$l.T "set_ui_langs"}}</legend>
+<div class="mt-1.5 flex flex-wrap gap-x-6 gap-y-2">{{range .LangOpts}}<label class="flex items-center gap-2"><input class="size-4" type="checkbox" name="langs" value="{{.Code}}"{{if .On}} checked{{end}}><span lang="{{.HTML}}">{{.Name}}</span></label>{{end}}</div>
+<p class="{{c "muted"}}">{{$l.T "set_ui_langs_hint"}}</p></fieldset>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "set_default_lang"}}</span>
+<select class="{{c "field"}} h-9 sm:max-w-xs" name="default">{{$d := .DefaultLang}}{{range .LangOpts}}<option value="{{.Code}}"{{if eq .Code $d}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+<span class="{{c "muted"}}">{{$l.T "set_default_lang_hint"}}</span></label>
+<label class="flex items-start gap-3 border-t {{c "line"}} pt-5"><input class="mt-1 size-4" type="checkbox" name="translate"{{if .Translate}} checked{{end}}><span><span class="font-medium">{{$l.T "set_translate"}}</span><span class="block {{c "muted"}}">{{$l.T "set_translate_hint" "d" .DoneDays}}</span></span></label>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "set_tr_model"}}</span>
+<select class="{{c "field"}} h-9 sm:max-w-xs" name="tr_model">{{$m := .TrModel}}{{range .Models}}<option value="{{.}}"{{if eq . $m}} selected{{end}}>{{$l.T (printf "tr_model_%s" .)}}</option>{{end}}</select>
+{{- if and .Translate (ge .Untranslated 0)}}<span class="{{c "muted"}} tabular-nums">{{if .Untranslated}}{{$l.T "set_tr_pending" "n" .Untranslated}}{{else}}{{$l.T "set_tr_done"}}{{end}}</span>{{end}}</label>
+<div class="{{c "actions"}}"><button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "set_save"}}</button></div>
+</form>
+</section>
+
+<section class="flex scroll-mt-20 flex-col gap-3 border-t {{c "line"}} pt-10" id="access">
+<h2 class="{{c "subhead"}}">{{$l.T "set_access"}}</h2>
+{{- template "setNotice" (dict "P" $p "Here" "access")}}
+<form class="flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/settings/access">
+<div class="grid gap-5 sm:grid-cols-2">
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "set_port"}}</span><input class="{{c "field"}} h-9 w-32 tabular-nums" type="number" name="port" min="1" max="{{.MaxPort}}" value="{{.Port}}" required><span class="{{c "small"}} {{c "muted"}}">{{$l.T "set_port_hint"}}</span></label>
+<div class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "set_password"}}</span>
+<label class="flex items-start gap-3"><input class="mt-1 size-4" type="checkbox" name="password"{{if .Password}} checked{{end}}><span>{{$l.T "set_password_on"}}</span></label>
+<span class="{{c "small"}} {{c "muted"}}">{{if .PasswordSet}}{{$l.T "set_password_hint"}}{{else}}{{$l.T "set_password_none"}}{{end}}</span></div>
+</div>
+<div class="{{c "actions"}}"><button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "set_save"}}</button></div>
+</form>
+</section>
+</div>
+{{end}}{{end}}
+
+{{define "setNotice"}}{{if eq .P.At .Here}}
+{{- with .P.Notice}}<p class="{{c "noteOk"}}" role="status">{{.}}</p>{{end}}
+{{- with .P.Error}}<p class="{{c "noteErr"}}" role="alert">{{.}}</p>{{end}}
+{{- end}}{{end}}
+
+{{define "projRow"}}{{$l := .L}}{{with .P}}<li class="grid items-center gap-x-4 gap-y-1.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_14rem_5rem]">
+<input type="hidden" name="root" value="{{.Root}}">
+<div class="min-w-0"><p class="truncate font-medium">{{.Base}}</p><p class="truncate {{c "small"}} {{c "muted"}}" title="{{.Root}}">{{.Root}}</p></div>
+<input class="{{c "field"}} h-9" type="text" name="name:{{.Root}}" value="{{.Name}}" placeholder="{{.Base}}" aria-label="{{$l.T "set_name"}} {{.Base}}">
+<div class="flex items-center gap-1"><label class="{{c "iconBtn"}} size-9 has-focus-visible:outline-2 has-focus-visible:outline-blue-600" title="{{$l.T "set_include"}}"><input class="peer sr-only" type="checkbox" role="switch" name="include:{{.Root}}" aria-label="{{$l.T "set_include"}} {{.Base}}"{{if not .Excluded}} checked{{end}}>{{template "icon-eye" "hidden text-blue-600 peer-checked:block dark:text-blue-400"}}{{template "icon-eye-slash" "text-zinc-400 peer-checked:hidden dark:text-zinc-500"}}</label>
+{{- if .Excluded}}<button class="{{c "iconBtn"}} size-9 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400" type="submit" form="delete-project" name="root" value="{{.Root}}" title="{{$l.T "set_delete_project"}}" aria-label="{{$l.T "set_delete_project"}} {{.Base}}">{{template "icon-trash"}}</button>{{end}}</div></li>{{end}}{{end}}
+
+{{define "connRow"}}{{$l := .L}}{{$k := .Key}}{{with .S}}<li class="flex flex-wrap items-start justify-between gap-x-6 gap-y-2 px-4 py-4 sm:px-6">
+<div class="min-w-0">
+<div class="flex items-center gap-2"><span class="flex items-center gap-1.5 font-medium">{{template "icon-act" $.Icon}}{{$.Name}}</span>
+<button class="{{c "iconBtn"}} size-7 [anchor-name:--help-{{$k}}]" type="button" popovertarget="help-{{$k}}" aria-label="{{$l.T (printf "conn_how_%s" $k)}}" title="{{$l.T (printf "conn_how_%s" $k)}}">{{template "icon-question"}}</button></div>
+<p class="mt-0.5 {{c "muted"}}">{{$l.T (printf "conn_use_%s" $k)}}</p>
+</div>
+<div class="flex flex-col items-end gap-1 text-right">
+<p class="flex items-center gap-2">{{if .LoggedIn}}{{template "dot" "done"}}<span>{{$l.T "conn_ok"}}</span>{{else if .Installed}}{{template "dot" "wait"}}<span>{{$l.T "conn_logged_out"}}</span>{{else}}{{template "dot" "plan"}}<span>{{$l.T "conn_missing"}}</span>{{end}}</p>
+{{- if and .LoggedIn (eq $k "gh")}}<p class="{{c "small"}} {{c "muted"}} tabular-nums">{{$l.T "conn_repos" "n" (len .Repos)}}</p>{{range .Repos}}<p class="{{c "small"}} {{c "muted"}}">{{.}}</p>{{end}}{{end}}
+{{- if and .LoggedIn (eq $k "cf")}}<p class="{{c "small"}} {{c "muted"}} tabular-nums">{{$l.T "conn_workers" "n" .Workers}}</p>
+{{- with .Err}}<p class="max-w-xs truncate {{c "small"}} text-red-700 dark:text-red-400" title="{{.}}">{{.}}</p>{{end}}{{end}}
+</div>
+<div class="{{c "pop"}} [position-anchor:--help-{{$k}}]" id="help-{{$k}}" popover>
+<p class="font-medium text-zinc-950 dark:text-white">{{$l.T (printf "conn_how_%s" $k)}}</p>
+<ol class="mt-2 list-decimal space-y-1.5 pl-5">
+{{- if eq $k "gh"}}
+<li>{{$l.T "conn_install"}}<code class="{{c "code"}}">brew install gh</code></li>
+<li>{{$l.T "conn_login"}}<code class="{{c "code"}}">gh auth login</code>{{$l.T "conn_login_after"}}</li>
+{{- else}}
+<li>{{$l.T "conn_install"}}<code class="{{c "code"}}">pnpm add --global cf</code>{{$l.T "conn_cf_pnpm"}}<code class="{{c "code"}}">pnpm setup</code>{{$l.T "conn_cf_pnpm_after"}}</li>
+<li>{{$l.T "conn_login"}}<code class="{{c "code"}}">cf auth login</code>{{$l.T "conn_cf_login_after"}}</li>
+<li>{{$l.T "conn_cf_authorize"}}</li>
+<li>{{$l.T "conn_cf_accounts"}}<a class="{{c "inline"}}" href="https://developers.cloudflare.com/cf/get-started/#select-an-account" target="_blank" rel="noopener">{{$l.T "conn_cf_accounts_link"}}</a></li>
+<li>{{$l.T "conn_cf_builds"}}</li>
+<li>{{$l.T "conn_cf_restart"}}</li>
+{{- end}}
+<li>{{$l.T "conn_refresh"}}</li>
+</ol>
+</div>
+</li>{{end}}{{end}}

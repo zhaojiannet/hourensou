@@ -1,0 +1,47 @@
+{{define "body"}}{{$l := .L}}{{with .Body}}{{$f := .Form}}
+<div class="mx-auto max-w-3xl">
+{{- if .EditID}}
+<h1 class="text-2xl/8 font-semibold">{{$l.T "msg_edit"}}</h1>
+<p class="mt-1 {{c "muted"}}">{{$l.T "msg_edit_intro"}}</p>
+{{- else}}
+<h1 class="text-2xl/8 font-semibold">{{$l.T "msg_title"}}</h1>
+<p class="mt-1 {{c "muted"}}">{{$l.T "msg_intro"}}</p>
+{{- end}}
+{{- with .Notice}}
+<p class="mt-6 {{c "noteOk"}}" role="status">{{.}}</p>
+{{- end}}
+<form class="group/form mt-6 flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/message{{with .EditID}}/{{.}}/edit{{end}}">
+{{- if .Errors}}
+<ul class="{{c "noteErr"}}" role="alert">{{range .Errors}}<li>{{.}}</li>{{end}}</ul>
+{{- end}}
+<div class="grid gap-5 sm:grid-cols-2">
+<label class="flex min-w-0 flex-col gap-1.5"><span class="font-medium">{{$l.T "about"}}</span>
+<select class="{{c "field"}} w-full" name="about">
+<option value="new"{{if eq $f.About "new"}} selected{{end}}>{{$l.T "new_req"}}</option>
+{{- range .Groups}}<optgroup label="{{.Name}}">{{range .Opts}}<option value="{{.ID}}"{{if eq (printf "%d" .ID) $f.About}} selected{{end}}>{{.Title}}</option>{{end}}</optgroup>{{end}}
+</select></label>
+<label class="hidden min-w-0 flex-col gap-1.5 group-has-[option[value=new]:checked]/form:flex"><span class="font-medium">{{$l.T "which_proj"}}</span>
+<select class="{{c "field"}} w-full" name="project"><option value="">{{$l.T "unsure"}}</option>{{range .Projects}}<option{{if eq . $f.Project}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+</div>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "details"}}</span>
+<textarea class="{{c "field"}} min-h-32 py-2" id="body" name="body" required minlength="{{.MinBody}}" maxlength="{{.MaxBody}}" placeholder="{{$l.T "placeholder"}}">{{$f.Body}}</textarea>
+<span class="{{c "small"}} {{c "muted"}} tabular-nums data-bad:text-red-600 dark:data-bad:text-red-400" id="count" data-min="{{.MinBody}}" data-short="{{$l.T "count_short" "min" .MinBody}}" data-ok="{{$l.T "count_ok"}}">{{$l.T "count_short" "n" 0 "min" .MinBody}}</span></label>
+<div class="grid gap-5 sm:grid-cols-2">
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "want_by"}} <span class="font-normal {{c "muted"}}">{{$l.T "optional"}}</span></span><input class="{{c "field"}}" type="date" name="due" value="{{$f.Due}}"></label>
+<fieldset class="flex flex-col gap-1.5"><legend class="mb-1.5 font-medium">{{$l.T "urgency"}} <span class="font-normal {{c "muted"}}">{{$l.T "optional"}}</span></legend><div class="{{c "seg"}}">
+{{- range .Urgencies}}<label class="flex-1 cursor-pointer rounded-md px-3 py-1 text-center whitespace-nowrap text-zinc-600 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-blue-600 has-checked:bg-white has-checked:font-medium has-checked:text-zinc-950 has-checked:shadow-xs dark:text-zinc-400 dark:has-checked:bg-zinc-700 dark:has-checked:text-white"><input class="sr-only" type="radio" name="urgency" value="{{.Value}}"{{if .Checked}} checked{{end}}>{{.Label}}</label>{{end}}</div></fieldset>
+</div>
+<div class="{{c "actions"}}">
+{{- if .EditID}}<a class="rounded-md px-3 py-2 font-medium text-zinc-600 hover:bg-zinc-950/5 dark:text-zinc-300 dark:hover:bg-white/10" href="{{$l.Base}}/message">{{$l.T "edit_cancel"}}</a><button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "edit_save"}}</button>
+{{- else}}<button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "send"}}</button>{{end}}</div>
+</form>
+{{- if not .EditID}}
+<h2 class="mt-10 mb-3 {{c "subhead"}}">{{$l.T "prev_msgs"}}</h2>
+{{- if .Msgs}}
+<ul class="{{c "panel"}} {{c "divide"}}">{{range .Msgs}}{{template "msg" dict "L" $l "M" . "Bare" false "Local" $.Local}}{{end}}</ul>
+{{- else}}
+<p class="{{c "panel"}} p-6 {{c "muted"}}">{{$l.T "no_msgs"}}</p>
+{{- end}}
+{{- end}}
+</div>
+{{end}}{{end}}

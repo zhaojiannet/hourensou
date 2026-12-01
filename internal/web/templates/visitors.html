@@ -1,0 +1,30 @@
+{{define "body"}}{{$l := .L}}{{with .Body}}{{$p := .}}
+<div class="mx-auto flex max-w-3xl flex-col gap-10">
+{{template "setHead" (dict "L" $l "Cur" "visitors" "Hint" ($l.T "visitors_hint"))}}
+{{- if .Visitors}}
+<section class="flex flex-col gap-3">
+{{- with .Notice}}<p class="{{c "noteOk"}}" role="status">{{.}}</p>{{end}}
+<form class="flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/settings/visitors">
+<ul class="{{c "divide"}} border-y {{c "line"}}">{{range .Visitors}}<li class="grid items-center gap-x-4 gap-y-1.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_12rem_minmax(0,1fr)]">
+<input type="hidden" name="ip" value="{{.IP}}">
+<div class="min-w-0"><p class="flex items-center gap-2 font-medium tabular-nums"><a class="hover:underline" href="{{$l.Base}}/settings/visitors?ip={{.IP}}#log">{{.IP}}</a>{{if .Recent}}<span class="inline-flex items-center gap-1.5 font-normal {{c "small"}} text-blue-600 dark:text-blue-400"><span class="size-1.5 rounded-full {{dot "doing"}}"></span>{{$l.T "visitor_recent"}}</span>{{end}}</p><p class="truncate {{c "small"}} {{c "muted"}}" title="{{.UARaw}}">{{.UA}}</p></div>
+<input class="{{c "field"}} h-9" type="text" name="name:{{.IP}}" value="{{.Name}}" maxlength="50" placeholder="{{$l.T "visitor_name"}}" aria-label="{{$l.T "visitor_name"}} {{.IP}}">
+<div class="min-w-0 {{c "small"}} {{c "muted"}} tabular-nums sm:text-right"><p>{{.Last}} · {{$l.T "visitor_n" "n" .N}}</p><p class="truncate" title="{{.Path}}">{{.Path}}</p></div></li>{{end}}</ul>
+<div class="flex justify-end"><button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "set_save"}}</button></div>
+</form>
+</section>
+<section class="flex scroll-mt-20 flex-col gap-3" id="log">
+<div class="flex items-baseline justify-between gap-4"><h2 class="{{c "subhead"}}">{{if .IP}}{{$l.T "visits_of" "x" .Who}}{{else}}{{$l.T "visits"}}{{end}} <span class="font-normal {{c "muted"}} tabular-nums">{{.Total}}</span></h2>{{if .IP}}<a class="{{c "muted"}} hover:underline" href="{{$l.Base}}/settings/visitors#log">{{$l.T "visits_all"}}</a>{{end}}</div>
+<div class="{{c "panel"}} overflow-x-auto"><table class="w-full {{c "small"}} tabular-nums">
+<thead><tr class="border-b {{c "line"}} text-left {{c "muted"}}"><th class="px-4 py-2 font-medium sm:px-6">{{$l.T "visit_time_col"}}</th><th class="px-4 py-2 font-medium">{{$l.T "visit_who_col"}}</th><th class="px-4 py-2 font-medium">{{$l.T "visit_page_col"}}</th><th class="px-4 py-2 font-medium sm:pr-6">{{$l.T "visit_ua_col"}}</th></tr></thead>
+<tbody class="{{c "divide"}}">{{range .Log}}<tr><td class="px-4 py-1.5 whitespace-nowrap {{c "muted"}} sm:px-6">{{.At}}</td><td class="max-w-40 truncate px-4 py-1.5"><a class="hover:underline" href="{{$l.Base}}/settings/visitors?ip={{.IP}}#log" title="{{.IP}}">{{.Who}}</a></td><td class="max-w-64 truncate px-4 py-1.5 {{c "muted"}}" title="{{.Path}}">{{.Path}}</td><td class="truncate px-4 py-1.5 {{c "muted"}} sm:pr-6" title="{{.UARaw}}">{{.UA}}</td></tr>{{end}}</tbody>
+</table></div>
+{{- if or .Newer .Older}}
+<nav class="flex items-center justify-between {{c "muted"}}"><span>{{if .Newer}}<a class="hover:underline" href="{{.Newer}}">← {{$l.T "visits_newer"}}</a>{{end}}</span><span class="tabular-nums">{{$l.T "visits_page" "n" .Page}}</span><span>{{if .Older}}<a class="hover:underline" href="{{.Older}}">{{$l.T "visits_older"}} →</a>{{end}}</span></nav>
+{{- end}}
+</section>
+{{- else}}
+<p class="{{c "muted"}}">{{$l.T "no_visitors"}}</p>
+{{- end}}
+</div>
+{{end}}{{end}}

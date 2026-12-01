@@ -1,0 +1,23 @@
+{{define "body"}}{{$l := .L}}{{with .Body}}
+{{template "heading" dict "L" $l "Today" .Today "Updated" $.Updated "Pulse" $.Pulse "Cur" "project"}}
+{{if .Empty}}<p class="{{c "panel"}} p-6 {{c "muted"}}">{{$l.T "empty_board"}}</p>{{else}}
+<div class="flex flex-col gap-6">
+{{- range .Sections}}
+<section class="overflow-hidden {{c "panel"}}"><header class="flex flex-wrap items-baseline gap-x-3 border-b {{c "line"}} px-4 py-3 sm:px-6"><h2 class="{{c "subhead"}}">{{.Name}}</h2><span class="{{c "muted"}} tabular-nums">{{.Summary}}</span>
+{{- with .Stats}}
+<div class="flex flex-wrap gap-x-5 gap-y-1 {{c "small"}} {{c "muted"}} tabular-nums sm:ml-auto">
+<p class="flex items-center gap-2.5"><span>{{$l.T "act_today"}}</span>{{range .}}{{template "act" dict "S" .}}{{end}}</p>
+<p class="flex items-center gap-2.5"><span>{{$l.T "act_week"}}</span>{{range .}}{{template "act" dict "S" . "Week" true}}{{end}}</p>
+</div>
+{{- end}}</header>
+{{- if .Rows}}
+<div class="flex items-center gap-x-6 bg-zinc-50 px-4 py-1.5 {{c "small"}} {{c "muted"}} max-sm:hidden sm:px-6 dark:bg-white/[0.02]"><div class="flex-1">{{$l.T "col_item"}}</div><div class="w-36">{{$l.T "col_status"}}</div><div class="w-32">{{$l.T "col_progress"}}</div><div class="w-28 text-right">{{$l.T "col_due"}}</div></div>
+<ul class="{{c "divide"}}">{{range .Rows}}<li class="flex flex-wrap items-center gap-x-6 gap-y-1 px-4 py-3 sm:px-6"><div class="min-w-0 flex-1 max-sm:basis-full"><a class="{{c "title"}}" href="{{$l.Base}}/task/{{.ID}}">{{.Title}}</a>{{if .Wait}}<p class="mt-0.5 {{c "waitLine"}}">{{template "wait" dict "L" $l "W" .Wait}}</p>{{end}}</div><div class="flex w-36 gap-1.5">{{template "tag" dict "Kind" .Kind "Text" ($l.T .Kind)}}{{with .Stage}}{{template "tag" dict "Kind" .Kind "Text" .Text}}{{end}}</div>{{if .Bar}}<div class="w-32 max-sm:hidden">{{template "bar" .}}</div>{{else}}<div class="w-32 {{c "muted"}} tabular-nums max-sm:hidden">{{.Starts}}</div>{{end}}<div class="w-28 text-right {{c "muted"}} tabular-nums max-sm:ml-auto">{{if .Overdue}}{{template "overdue" dict "L" $l "C" .}}{{else if .Due}}<span class="{{c "dark"}}">{{.Due}}</span>{{else}}{{$l.T "not_set"}}{{end}}</div></li>{{end}}</ul>
+{{- else}}
+<p class="px-4 py-3 sm:px-6 {{c "muted"}}">{{$l.T "no_open"}}</p>
+{{- end}}
+</section>
+{{- end}}
+</div>
+{{end}}
+{{end}}{{end}}

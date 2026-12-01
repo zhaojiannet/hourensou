@@ -1,0 +1,11 @@
+{
+  "name": "hourensou",
+  "owner": { "name": "zhaojiannet" },
+  "plugins": [
+    {
+      "name": "hourensou",
+      "source": "./",
+      "description": "Claude 在会话里自动记录工作进度，生成一个只读的内网进度页，看页面的人可以写反馈"
+    }
+  ]
+}

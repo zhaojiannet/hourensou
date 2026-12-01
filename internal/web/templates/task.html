@@ -1,0 +1,48 @@
+{{define "body"}}{{$l := .L}}{{with .Body}}
+<nav class="mb-2 flex items-center gap-1 {{c "muted"}}"><a class="hover:text-zinc-950 dark:hover:text-white" href="{{$l.Base}}/">{{$l.T "board"}}</a>{{template "icon-chevron" (c "iconMuted")}}<span>{{.C.Project}}</span></nav>
+<div class="mb-6 flex flex-wrap items-center gap-x-4 gap-y-1"><h1 class="text-2xl/8 font-semibold">{{.C.Title}}</h1>{{template "tag" dict "Kind" .C.Kind "Text" .Status}}{{with .C.Stage}}{{template "tag" dict "Kind" .Kind "Text" .Text}}{{end}}{{if .C.Overdue}}{{template "overdue" dict "L" $l "C" .C}}{{end}}
+{{- if .Local}}<div class="ml-auto flex items-center gap-1"><a class="{{c "iconBtn"}} size-9" href="{{$l.Base}}/task/{{.C.ID}}/edit" title="{{$l.T "edit"}}" aria-label="{{$l.T "edit"}}">{{template "icon-pencil"}}</a>
+{{- if .Merge}}<button class="{{c "iconBtn"}} size-9" type="button" data-open="merge" title="{{$l.T "task_merge"}}" aria-label="{{$l.T "task_merge"}}">{{template "icon-merge"}}</button>{{end}}
+<form method="post" action="{{$l.Base}}/task/{{.C.ID}}/delete" data-confirm="{{$l.T "edit_delete_confirm"}}"><button class="{{c "iconBtn"}} size-9 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400" type="submit" title="{{$l.T "set_delete"}}" aria-label="{{$l.T "set_delete"}}">{{template "icon-trash"}}</button></form></div>{{end}}</div>
+{{- with .C.Wait}}<p class="-mt-4 mb-6 {{c "waitLine"}}">{{template "wait" dict "L" $l "W" .}}</p>{{end}}
+{{- if .Saved}}<p class="-mt-2 mb-6 {{c "noteOk"}}" role="status">{{$l.T "edit_saved"}}</p>{{end}}
+{{- if .Merged}}<p class="-mt-2 mb-6 {{c "noteOk"}}" role="status">{{$l.T "task_merged"}}</p>{{end}}
+{{- if and .Local .Merge}}<dialog class="m-auto w-lg max-w-[calc(100vw-2rem)] rounded-lg bg-white p-6 text-zinc-950 shadow-lg ring-1 ring-zinc-950/10 backdrop:bg-zinc-950/25 dark:bg-zinc-900 dark:text-white dark:ring-white/10" id="merge" aria-labelledby="merge-title">
+<form class="flex flex-col gap-4" method="post" action="{{$l.Base}}/task/{{.C.ID}}/merge">
+<div><h2 class="font-medium" id="merge-title">{{$l.T "task_merge_title"}}</h2><p class="{{c "muted"}}">{{$l.T "task_merge_hint"}}</p></div>
+<fieldset class="flex max-h-80 flex-col gap-2 overflow-y-auto" aria-labelledby="merge-title">{{range .Merge}}<label class="flex items-start gap-2"><input class="mt-1 size-4 shrink-0" type="radio" name="into" value="{{.Value}}" required><span>{{.Label}}</span></label>{{end}}</fieldset>
+<div class="{{c "actions"}}"><button class="{{c "secondary"}}" type="button" data-close>{{$l.T "edit_cancel"}}</button>
+<button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "task_merge_submit"}}</button></div>
+</form>
+</dialog>{{end}}
+<div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+<div class="flex flex-col gap-6">
+<section class="{{c "panel"}} p-6">
+<div class="flex items-baseline justify-between"><h2 class="{{c "subhead"}}">{{$l.T "progress"}}</h2><span class="{{c "subhead"}} tabular-nums">{{.C.Progress}}%</span></div>
+<div class="mt-2 flex">{{template "track" dict "Tone" .Tone "Progress" .C.Progress}}</div>
+{{- if .Logs}}
+{{/* 改了状态的记录，圆点用那个状态的颜色；只写进展的用灰点 */}}
+<ol class="mt-6">{{range .Logs}}<li class="relative pb-6 pl-6 last:pb-0 before:absolute before:top-3.5 before:bottom-0 before:left-[3px] before:w-px before:bg-zinc-950/10 last:before:hidden dark:before:bg-white/10"><span class="absolute top-2 left-0 size-[7px] rounded-full {{if .Kind}}{{dot .Kind}}{{else}}bg-zinc-300 dark:bg-zinc-600{{end}}" aria-hidden="true"></span>
+<div class="flex flex-wrap items-center gap-x-2 gap-y-1"><time class="{{c "muted"}} tabular-nums">{{.At}}</time>{{if .Kind}}{{template "tag" dict "Kind" .Kind "Text" .Status}}{{end}}{{with .Due}}<span class="{{c "tag"}} {{c "tagPlain"}}">{{.}}</span>{{end}}</div>
+{{- with .Text}}<p class="mt-1 whitespace-pre-line">{{.}}</p>{{end}}</li>{{end}}</ol>
+{{- else}}
+<p class="mt-6 {{c "muted"}}">{{$l.T "no_logs"}}</p>
+{{- end}}
+</section>
+<section class="{{c "panel"}}">
+<div class="flex items-center justify-between gap-4 px-4 pt-4 sm:px-6 sm:pt-6">{{/* 已完成的任务不在反馈表单的选项里，不给入口 */}}<h2 class="{{c "subhead"}}">{{$l.T "task_msgs"}}</h2>{{if ne .C.Kind "done"}}<a class="{{c "secondary"}}" href="{{$l.Base}}/message?task={{.C.ID}}">{{$l.T "msg_this"}}</a>{{end}}</div>
+{{- if .Msgs}}
+<ul class="mt-2 {{c "divide"}}">{{range .Msgs}}{{template "msg" dict "L" $l "M" . "Bare" true "Local" $.Local}}{{end}}</ul>
+{{- else}}
+<p class="px-4 pt-4 pb-4 sm:px-6 sm:pb-6 {{c "muted"}}">{{$l.T "no_task_msgs"}}</p>
+{{- end}}
+</section>
+</div>
+<dl class="{{c "panel"}} {{c "divide"}}">
+{{/* 每行同一个结构：标签不折行，值靠右；提交编号的行高跟文字一样，多个编号换行时第一行仍跟标签对齐 */}}
+{{- range .Info}}<div class="flex items-start justify-between gap-4 px-4 py-2.5"><dt class="shrink-0 whitespace-nowrap {{c "muted"}}">{{.K}}</dt><dd class="min-w-0 text-right">{{.V}}</dd></div>{{end}}
+<div class="flex items-start justify-between gap-4 px-4 py-2.5"><dt class="shrink-0 whitespace-nowrap {{c "muted"}}">{{.DueLabel}}</dt><dd class="min-w-0 text-right"><span class="tabular-nums{{if .DueLate}} {{c "late"}}{{end}}">{{.Due}}</span>{{if .Changed}}<span class="mt-0.5 block {{c "small"}} {{c "muted"}}">{{.Changed}}</span>{{end}}</dd></div>
+{{- if .Commits}}<div class="flex items-start justify-between gap-4 px-4 py-2.5"><dt class="shrink-0 whitespace-nowrap {{c "muted"}}">{{$l.T "f_commits"}}</dt><dd class="flex min-w-0 flex-wrap justify-end gap-1.5">{{range .Commits}}<code class="rounded-sm bg-zinc-950/5 px-1.5 font-mono text-xs/6 dark:bg-white/10">{{.}}</code>{{end}}</dd></div>{{end}}
+</dl>
+</div>
+{{end}}{{end}}

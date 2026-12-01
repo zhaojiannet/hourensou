@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>報連相</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script>
+// 预览用：真实页面由服务端按 Accept-Language 和记住的选择决定语言
+let lang = null;
+// Safari 隐私模式等情况下 localStorage 会抛错，读不到就按浏览器语言
+try { lang = localStorage.getItem('lang'); } catch {}
+if (!['zh', 'ja', 'en'].includes(lang)) {
+  const pick = navigator.languages.map((l) => l.slice(0, 2)).find((l) => ['zh', 'ja', 'en'].includes(l));
+  lang = pick || 'zh';
+}
+location.replace(lang + '/index.html');
+</script>
+</head>
+<body><a href="zh/index.html">中文</a> · <a href="ja/index.html">日本語</a> · <a href="en/index.html">English</a></body>
+</html>

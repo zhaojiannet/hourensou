@@ -1,0 +1,667 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/zhaojiannet/hourensou/internal/activity"
+	"github.com/zhaojiannet/hourensou/internal/config"
+	"github.com/zhaojiannet/hourensou/internal/paths"
+	"github.com/zhaojiannet/hourensou/internal/proc"
+	"github.com/zhaojiannet/hourensou/internal/store"
+	"github.com/zhaojiannet/hourensou/internal/transcript"
+)
+
+const (
+	// 整理、复查、翻译每次调模型最多等这么久
+	modelTimeout   = 5 * time.Minute
+	summarizeRetry = 10 * time.Minute
+	renderLimit    = 60000
+	// 已完成的任务回头看几天，会话里接着做同一件事时能续上
+	recentDone = 14 * 24 * time.Hour
+	// 第一次运行时记下的时间：这之前开的会话不回头整理，只整理之后新增的内容
+	metaSince = "summarize_since"
+)
+
+// summarizer 在页面服务里定时读各会话的对话记录，调一次 Claude 把新内容整理成任务。
+// 干活的会话里不用 Claude 自己登记，也不会被打断。
+type summarizer struct {
+	e   *env
+	dir string
+	run runModel
+	// skip 判断哪些目录里的会话不记，测试里换掉（测试的临时目录本身就在 /tmp 下）
+	skip  func(dir string) bool
+	since time.Time
+	retry map[string]time.Time
+	// kick 让循环马上跑一轮，reviewNow 为真时这一轮不管钟点和今天复查过没有，都复查一遍
+	kick      chan struct{}
+	reviewNow atomic.Bool
+	// now 是钩子点名要马上整理的对话文件，下一轮不等空闲；ended 是其中会话已经关掉、整理完要收尾的
+	mu    sync.Mutex
+	now   map[string]bool
+	ended map[string]bool
+	// alive 判断会话的 Claude 进程还在不在，测试里换掉
+	alive func(proc.Info) bool
+}
+
+// Now 给钩子用：用户发了消息、Claude 答完一轮时，过 delay 后马上整理这个会话，不等它空闲下来。
+// end 为真表示会话关掉了（SessionEnd 钩子），整理完再收尾，见 closeSession。
+// 只认 projects 目录下的对话文件，别的路径不理。
+func (s *summarizer) Now(path string, delay time.Duration, end bool) {
+	if filepath.Ext(path) != ".jsonl" || filepath.Dir(filepath.Dir(filepath.Clean(path))) != filepath.Clean(s.dir) {
+		return
+	}
+	time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		s.now[filepath.Clean(path)] = true
+		if end {
+			s.ended[filepath.Clean(path)] = true
+		}
+		s.mu.Unlock()
+		select {
+		case s.kick <- struct{}{}:
+		default:
+		}
+	})
+}
+
+func (s *summarizer) takeNow(path string) (now, end bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now, end = s.now[path], s.ended[path]
+	delete(s.now, path)
+	delete(s.ended, path)
+	return now, end
+}
+
+// ReviewNow 给设置页的「立刻复查」按钮用。
+func (s *summarizer) ReviewNow() {
+	s.reviewNow.Store(true)
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+func projectsDir() (string, error) {
+	d, err := paths.ClaudeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "projects"), nil
+}
+
+func newSummarizer(e *env) (*summarizer, error) {
+	dir, err := projectsDir()
+	if err != nil {
+		return nil, err
+	}
+	v, err := e.st.Meta(metaSince)
+	if err != nil {
+		return nil, err
+	}
+	since, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		since = e.st.Now()
+		if err := e.st.SetMeta(metaSince, since.Format(time.RFC3339)); err != nil {
+			return nil, err
+		}
+	}
+	return &summarizer{e: e, dir: dir, run: runClaude, skip: scratch, since: since, retry: map[string]time.Time{},
+		kick: make(chan struct{}, 1), now: map[string]bool{}, ended: map[string]bool{}, alive: proc.Alive}, nil
+}
+
+func (s *summarizer) loop(ctx context.Context) {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		s.tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		case <-s.kick:
+		}
+	}
+}
+
+func (s *summarizer) tick(ctx context.Context) {
+	// 子代理的记录在 <会话号>/subagents/ 下面，这里只取主会话
+	files, err := filepath.Glob(filepath.Join(s.dir, "*", "*.jsonl"))
+	if err != nil {
+		log.Printf("summarize: %v", err)
+		return
+	}
+	cfg, err := config.Load(s.e.dataDir)
+	if err != nil {
+		log.Printf("summarize: %v", err)
+		return
+	}
+	if cfg.SummarizeOff {
+		s.reviewNow.Store(false)
+		return
+	}
+	now := s.e.st.Now()
+	for _, path := range files {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := s.file(ctx, cfg, path, now); err != nil {
+			log.Printf("summarize %s: %v", filepath.Base(path), err)
+			s.retry[path] = now.Add(summarizeRetry)
+		}
+	}
+	s.closeDead(ctx, cfg)
+	s.maybeReview(ctx, cfg)
+}
+
+func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, now time.Time) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	off, seen, err := s.e.st.TranscriptOffset(path)
+	if err != nil {
+		return err
+	}
+	if !seen {
+		first, err := transcript.FirstTime(path)
+		if err != nil {
+			return err
+		}
+		if first.IsZero() || first.Before(s.since) {
+			return s.e.st.SetTranscriptOffset(path, fi.Size())
+		}
+	}
+	asked, end := s.takeNow(path)
+	idle := asked || end || now.Sub(fi.ModTime()) >= time.Duration(cfg.Idle())*time.Minute
+	if fi.Size() > off && idle && !now.Before(s.retry[path]) {
+		chunk, next, err := transcript.Read(path, off)
+		if err != nil {
+			return err
+		}
+		if err := s.chunk(ctx, cfg, chunk); err != nil {
+			return err
+		}
+		delete(s.retry, path)
+		if err := s.e.st.SetTranscriptOffset(path, next); err != nil {
+			return err
+		}
+	}
+	if !end {
+		return nil
+	}
+	return s.closeSession(ctx, cfg, strings.TrimSuffix(filepath.Base(path), ".jsonl"))
+}
+
+func (s *summarizer) chunk(ctx context.Context, cfg config.Config, c transcript.Chunk) error {
+	if c.Headless || c.Cwd == "" || c.Session == "" || !c.Meaningful() || s.skip(c.Cwd) {
+		return nil
+	}
+	root, _ := paths.ProjectRoot(c.Cwd)
+	if cfg.Excluded(root) {
+		return nil
+	}
+	tasks, err := s.e.st.Tasks(root)
+	if err != nil {
+		return err
+	}
+	cutoff := s.e.st.Now().Add(-recentDone).Unix()
+	tasks = slices.DeleteFunc(tasks, func(t store.Task) bool {
+		return t.Status == store.Cancelled || (t.Status == store.Done && t.DoneAt < cutoff)
+	})
+	commits := recentCommits(c, root)
+	prompt, err := s.prompt(cfg, c, root, tasks, commits)
+	if err != nil {
+		return err
+	}
+	var res summary
+	if err := askModel(ctx, s.run, cfg.SummarizeModel(), summarizeSystem, prompt, summarySchema, &res); err != nil {
+		return fmt.Errorf("summary: %w", err)
+	}
+	s.scrubMoney(ctx, cfg, "summarize "+c.Session, res.Ops)
+	at := c.Items[len(c.Items)-1].At.Unix()
+	if at > s.e.st.Now().Unix() {
+		at = 0
+	}
+	s.apply(cfg, "summarize "+c.Session, c.Session, root, tasks, commits, at, res.Ops)
+	return nil
+}
+
+// scratch 判断是不是临时目录里的会话（测试、试验用的），这种不记。
+func scratch(dir string) bool {
+	dir = paths.Clean(dir)
+	for _, t := range []string{os.TempDir(), "/tmp", "/var/folders"} {
+		if t = paths.Clean(t); dir == t || strings.HasPrefix(dir, t+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+type commit struct {
+	Root    string
+	Short   string
+	At      time.Time
+	Subject string
+	Pushed  bool
+}
+
+// recentCommits 列出这段对话期间在相关仓库里的新提交：会话所在项目，加上改过文件的其他仓库。
+func recentCommits(c transcript.Chunk, root string) []commit {
+	roots := []string{root}
+	for _, it := range c.Items {
+		if it.Kind != transcript.Edit {
+			continue
+		}
+		if r, inGit := paths.ProjectRoot(filepath.Dir(it.Text)); inGit && !slices.Contains(roots, r) {
+			roots = append(roots, r)
+		}
+	}
+	since := c.Start().Add(-10 * time.Minute)
+	var out []commit
+	for _, r := range roots {
+		out = append(out, gitCommits(r, since, 0)...)
+	}
+	return out
+}
+
+// gitCommits 列出仓库当前分支上 since 之后的提交，带推送状态；limit 为 0 表示不限条数。不是 git 仓库时返回空。
+func gitCommits(root string, since time.Time, limit int) []commit {
+	args := []string{"-C", root, "log", "--since=@" + strconv.FormatInt(since.Unix(), 10), "--format=%h%x09%ct%x09%s"}
+	if limit > 0 {
+		args = append(args, "-n", strconv.Itoa(limit))
+	}
+	b, err := exec.Command("git", args...).Output()
+	if err != nil {
+		return nil
+	}
+	var out []commit
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.SplitN(line, "\t", 3)
+		if len(f) != 3 {
+			continue
+		}
+		sec, _ := strconv.ParseInt(f[1], 10, 64)
+		pushed, _ := activity.Pushed(root, f[0])
+		out = append(out, commit{Root: root, Short: f[0], At: time.Unix(sec, 0), Subject: f[2], Pushed: pushed})
+	}
+	return out
+}
+
+type taskView struct {
+	ID          int64    `json:"id"`
+	Title       string   `json:"title"`
+	Status      string   `json:"status"`
+	Stage       string   `json:"stage,omitempty"`
+	Progress    int      `json:"progress"`
+	WaitNote    string   `json:"wait_note,omitempty"`
+	WaitTask    int64    `json:"wait_task,omitempty"`
+	Start       string   `json:"start,omitempty"`
+	Due         string   `json:"due,omitempty"`
+	Updated     string   `json:"updated"`
+	Logs        []string `json:"logs,omitempty"`
+	ThisSession bool     `json:"this_session,omitempty"`
+	Auto        bool     `json:"auto_done,omitempty"`
+}
+
+var weekdays = [...]string{"日", "一", "二", "三", "四", "五", "六"}
+
+// taskViews 把任务排成给模型看的 JSON，每条带最近 logs 条有内容的记录。
+func (s *summarizer) taskViews(tasks []store.Task, session string, logs int) (string, error) {
+	views := make([]taskView, 0, len(tasks))
+	for _, t := range tasks {
+		v := taskView{ID: t.ID, Title: t.Title, Status: string(t.Status), Stage: string(t.Stage), Progress: t.Progress, WaitNote: t.WaitNote,
+			WaitTask: t.WaitTask, Start: t.PlanStart, Due: t.Due, ThisSession: session != "" && t.LastSession == session,
+			Auto: t.AutoDone, Updated: time.Unix(t.UpdatedAt, 0).Local().Format(transcript.Stamp)}
+		all, err := s.e.st.Logs(t.ID)
+		if err != nil {
+			return "", err
+		}
+		for i := len(all) - 1; i >= 0 && len(v.Logs) < logs; i-- {
+			if all[i].Text != "" {
+				v.Logs = append(v.Logs, time.Unix(all[i].At, 0).Local().Format(transcript.Stamp)+" "+all[i].Text)
+			}
+		}
+		slices.Reverse(v.Logs)
+		views = append(views, v)
+	}
+	b, err := json.MarshalIndent(views, "", "  ")
+	return string(b), err
+}
+
+func writeHeader(b *strings.Builder, cfg config.Config, root string, now time.Time) {
+	now = now.Local()
+	fmt.Fprintf(b, "今天是 %s（星期%s）。\n项目：%s\n\n", now.Format("2006-01-02"), weekdays[now.Weekday()], cfg.Name(root))
+}
+
+func writeCommits(b *strings.Builder, cfg config.Config, commits []commit) {
+	if len(commits) == 0 {
+		b.WriteString("（没有）\n")
+	}
+	for _, cm := range commits {
+		state := "还没推送"
+		if cm.Pushed {
+			state = "已推送"
+		}
+		fmt.Fprintf(b, "- %s %s %s %s（%s）\n", cfg.Name(cm.Root), cm.Short, cm.At.Local().Format(transcript.Stamp), cm.Subject, state)
+	}
+}
+
+// 交给模型参考的纠正记录条数
+const correctionExamples = 30
+
+// writeCorrections 把用户改过后台整理结果的例子写进去，让模型照用户的习惯判断。
+func (s *summarizer) writeCorrections(b *strings.Builder, cfg config.Config) error {
+	cs, err := s.e.st.Corrections(correctionExamples)
+	if err != nil || len(cs) == 0 {
+		return err
+	}
+	b.WriteString("用户以前改过的整理结果（「原来」是整理出的样子，「改成」是用户要的样子），遇到类似情况照用户的改法判断：\n")
+	for _, c := range cs {
+		fmt.Fprintf(b, "- %s %s：原来 %s，改成 %s", time.Unix(c.At, 0).Local().Format("01-02"), cfg.Name(c.Project), c.Before, c.After)
+		if c.Note != "" {
+			b.WriteString("；用户的说明：" + c.Note)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	return nil
+}
+
+func (s *summarizer) prompt(cfg config.Config, c transcript.Chunk, root string, tasks []store.Task, commits []commit) (string, error) {
+	tj, err := s.taskViews(tasks, c.Session, 1)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	writeHeader(&b, cfg, root, s.e.st.Now())
+	fmt.Fprintf(&b, "这个项目现有的任务（this_session 为 true 的是这个会话以前登记、更新过的；auto_done 为 true 的在等推送、构建，由程序自动完成）：\n%s\n\n", tj)
+	b.WriteString("这段对话期间相关仓库里的新提交：\n")
+	writeCommits(&b, cfg, commits)
+	b.WriteString("\n")
+	if err := s.writeCorrections(&b, cfg); err != nil {
+		return "", err
+	}
+	b.WriteString("这个会话新增的对话内容：\n")
+	b.WriteString(c.Render(renderLimit))
+	return b.String(), nil
+}
+
+const summarizeSystem = `你替一位开发者维护一个给别人看的工作进度看板。开发者在用 Claude Code 写代码，你会拿到一个会话里新增的一段对话、这个项目现有的任务、这段时间的新提交。你要判断这段对话让看板发生了什么变化，给出要新建或更新的任务。
+
+什么算一个任务：用户要求做的一件事（新功能、改进、修问题、排查、调研、部署、数据处理等），看进度的人会关心它的进展。闲聊、纯问答、问 Claude 怎么用、确认一个小事实这类不建任务。用户说先记下、以后做的也要登记。
+
+一个会话基本只办一件事，看板上就是一条任务。这个会话已经有任务（this_session 为 true）时，这段对话里做的事都记进那一条的 log：调研、讲清楚现状、梳理差异、出对照表、查数据、定规则和方案、做预览、改代码、上线，都是这件事的进展，不另建任务。那条已经 done、对话又接着推进时，把 status 改回 doing 继续记。那条的标题只写了其中一步（比如「梳理……的差异」「调研……的做法」「……规则定稿」）时，给 title 改成需求本身。只有用户在这个会话里明确提出一件跟原来毫不相干的新需求（换了一个功能、换了项目）时才另建。
+这个会话还没有任务时，按用户在这个会话里最先提的需求建一条，标题写需求本身，不写当前正在做的那一步。
+会话以外的现有任务：对话接着做的是其中某一件（哪怕说法不同、修上一轮的问题、按用户反馈调整），就更新那一条，不要重复建。什么都不用改就返回空数组。
+
+` + statusRules + `
+进度 progress 按实际估一个 0 到 100 的数。用户提到期限时填 due（YYYY-MM-DD）。
+来源：对话里明确说了这件事是谁提的、从哪来的（比如「山田反馈」「读者来信」「运营提的」），给 source：写从哪来、谁提的，比如「客户反馈」「山田」「内部需求」；几个人一起提的，用「、」隔开，比如「山田、鈴木」。人只写同事的姓或称呼，客户的名字不写。没说就不给，不要猜；任务已经有的不用再给。
+
+` + logRules + `
+
+` + writingRules
+
+// statusRules 是整理和每天复查共用的状态说明
+const statusRules = `状态：
+- planned：定了要做，还没开始，也没定日子。用户说以后再做、先记下的都是 planned，哪怕同时在等外部答复（比如等设计稿出来再动手）
+- scheduled：定了哪天开始，同时给 start（YYYY-MM-DD）
+- doing：已经开始做、还没做完。同时给 stage 说做到哪一步：dev 开发中；verify 代码改完，页面效果或测试还没确认；commit 确认过了，还没提交
+- done：做完了。要改代码的事提交了就是 done，同时把这件事的提交号填进 commits（只能用给你的提交列表里的提交号）；推送、部署由程序核对，没上线的程序会留在进行中。不用改代码的事（排查、调研、回答清楚了）做完就是 done；但排查、调研只是为后面定方案、改代码做准备的，只算这件事的一步，不标 done
+- cancelled：用户明确说不做了，同时给 cancel_reason
+受阻：doing 的任务自己推进不了、在等别的任务、别人操作或外部回复时，给 wait_note（一句短话说在等什么）或 wait_task（在等的任务号）；卡住的事解决了给 unblock。等用户自己确认、验证、提交不算受阻，用 stage 表示。
+检查：对话里给这件事跑了代码审查（比如 /code-review）或 e2e 测试时给 checks，每种一条：kind 是 review 或 e2e；result 是 pass（通过，或发现的问题已经修完）或 fail（还有没修的问题、测试没过），fail 时 note 用一句话说没过在哪。没跑就不给，不是每件事都要审查、跑 e2e。
+收尾：Claude 汇报做完了、用户说「完成了」「好了」「ok」「可以了」「结束」这类话时，对话里做的、已经办成的任务标成 done；受阻在等的事对话里已经办成了，给 unblock 并按实际改状态。不要等用户逐条点名。
+auto_done 为 true 的任务在等推送和部署，不要改它的状态和阶段。现有任务的状态跟对话对不上时，按上面的说明改正。
+`
+
+// logRules 照提交说明的写法：只写结果，过程和看板上已有的东西不写
+const logRules = `log 写这段对话给这件事带来的结果，一句话，40 字以内，像提交说明的标题：做成了什么、改了什么，必要时补一句为什么。
+- 只写结果，不写过程：环境出错又修好、试过又放弃的做法、打开页面看了看都不写
+- 不写对话里的来回：「用户要求」「按用户反馈」「需用户再确认」
+- 不复述看板上已有的：状态、阶段、进度、在等什么、提交了没有
+- 没有新结果（只是讨论、没定下来）就给空字符串`
+
+const writingRules = `写法：标题和 log 用简体中文，写给不看代码的人看：做了什么、到哪一步，用业务上的说法，不写文件名、函数名、命令、代码细节。标题 40 字以内。
+绝对不能写进去：价格和金额、客户和个人的信息（姓名、电话、地址、邮箱）、账号密码和任何密钥凭证、内网地址和 IP。
+结果本身就是金额时（算出了合计、总价），也只写做了什么，不写数字：「机票和住宿都算进去了」，不写「机票加住宿一共 123,456 円」。`
+
+type summary struct {
+	Ops []op `json:"ops"`
+}
+
+type op struct {
+	Action       string   `json:"action"`
+	ID           int64    `json:"id"`
+	Title        string   `json:"title"`
+	Status       string   `json:"status"`
+	Stage        string   `json:"stage"`
+	Progress     *int     `json:"progress"`
+	WaitNote     string   `json:"wait_note"`
+	WaitTask     int64    `json:"wait_task"`
+	Unblock      bool     `json:"unblock"`
+	Checks       []check  `json:"checks"`
+	Start        string   `json:"start"`
+	Due          string   `json:"due"`
+	CancelReason string   `json:"cancel_reason"`
+	Source       string   `json:"source"`
+	Log          string   `json:"log"`
+	Commits      []string `json:"commits"`
+}
+
+type check struct {
+	Kind   string `json:"kind"`
+	Result string `json:"result"`
+	Note   string `json:"note"`
+}
+
+// summarySchema 里的取值从 store 的列表填，跟 ParseStatus、ParseStage、SetCheck 认的一致
+var summarySchema = strings.NewReplacer(
+	"STATUSES", jsonList(store.StatusNames()),
+	"STAGES", jsonList(store.Stages),
+	"CHECK_KINDS", jsonList(store.CheckKinds),
+	"CHECK_RESULTS", jsonList(store.CheckResults),
+).Replace(`{"type":"object","properties":{"ops":{"type":"array","items":{"type":"object","properties":{
+"action":{"type":"string","enum":["add","update"]},
+"id":{"type":"integer","description":"update 时要改的任务号"},
+"title":{"type":"string"},
+"status":{"type":"string","enum":STATUSES},
+"stage":{"type":"string","enum":STAGES},
+"progress":{"type":"integer","minimum":0,"maximum":100},
+"wait_note":{"type":"string","description":"受阻时在等什么"},
+"wait_task":{"type":"integer","description":"受阻时在等的另一条任务的任务号"},
+"unblock":{"type":"boolean","description":"受阻的事解决了"},
+"checks":{"type":"array","items":{"type":"object","properties":{
+"kind":{"type":"string","enum":CHECK_KINDS},
+"result":{"type":"string","enum":CHECK_RESULTS},
+"note":{"type":"string"}},"required":["kind","result"]}},
+"start":{"type":"string","description":"计划开始日期 YYYY-MM-DD"},
+"due":{"type":"string","description":"预计完成日期 YYYY-MM-DD"},
+"cancel_reason":{"type":"string"},
+"source":{"type":"string","description":"需求从哪来、谁提的，几个来源用「、」隔开"},
+"log":{"type":"string"},
+"commits":{"type":"array","items":{"type":"string"}}
+},"required":["action","log"]}}},"required":["ops"]}`)
+
+// runModel 调一次模型，按 schema 返回 JSON。正式用 runClaude，测试换成假的
+type runModel func(ctx context.Context, model, system, prompt, schema string) ([]byte, error)
+
+// askModel 调一次模型，把结果解析进 out
+func askModel(ctx context.Context, run runModel, model, system, prompt, schema string, out any) error {
+	rctx, cancel := context.WithTimeout(ctx, modelTimeout)
+	defer cancel()
+	b, err := run(rctx, model, system, prompt, schema)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, out); err != nil {
+		return fmt.Errorf("parse model output: %w", err)
+	}
+	return nil
+}
+
+func jsonList(vs []string) string {
+	b, _ := json.Marshal(vs)
+	return string(b)
+}
+
+// apply 逐条执行整理结果。一条出错只记日志、跳过，不让一条坏数据挡住这段对话的其他结果。
+// session 为空表示不是某个会话里的事（每天复查），不改任务记的会话；at 为 0 表示用现在的时间。
+func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks []store.Task, commits []commit, at int64, ops []op) {
+	log.Printf("%s (%s): %d ops", label, filepath.Base(root), len(ops))
+	for _, o := range ops {
+		o.Source = store.MapSources(o.Source, cfg.Renamed)
+		if err := s.applyOp(session, root, tasks, commits, at, o); err != nil {
+			log.Printf("%s: %s #%d: %v", label, o.Action, o.ID, err)
+		}
+	}
+}
+
+func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits []commit, at int64, o op) error {
+	p := store.Patch{Log: o.Log, At: at, By: store.ByAuto}
+	var cur *store.Task
+	if o.Action == "update" {
+		i := slices.IndexFunc(tasks, func(t store.Task) bool { return t.ID == o.ID })
+		if i < 0 {
+			return errors.New("not a task of this project")
+		}
+		cur = &tasks[i]
+	}
+	if o.Title != "" {
+		p.Title = &o.Title
+	}
+	if o.Progress != nil {
+		p.Progress = o.Progress
+	}
+	if o.Start != "" {
+		p.PlanStart = &o.Start
+	}
+	if o.Due != "" {
+		p.Due = &o.Due
+	}
+	// 来源已经有的不改：人手填的、先前对话里说清楚的比模型这一段的理解可靠
+	if o.Source != "" && (cur == nil || cur.Source == "") {
+		p.Source = &o.Source
+	}
+	for _, sha := range o.Commits {
+		if slices.ContainsFunc(commits, func(cm commit) bool { return cm.Short == sha }) {
+			p.Commits = append(p.Commits, sha)
+		}
+	}
+	if o.Status != "" && (cur == nil || !cur.AutoDone) {
+		st, err := store.ParseStatus(o.Status)
+		if err != nil {
+			return err
+		}
+		p.Status = &st
+	}
+	status := store.Doing
+	if p.Status != nil {
+		status = *p.Status
+	} else if cur != nil {
+		status = cur.Status
+	}
+	if status == store.Doing && (cur == nil || !cur.AutoDone) {
+		if o.Stage != "" {
+			g, err := store.ParseStage(o.Stage)
+			if err != nil {
+				return err
+			}
+			p.Stage = &g
+		}
+		if o.Unblock {
+			zero, empty := int64(0), ""
+			p.WaitTask, p.WaitNote = &zero, &empty
+		}
+		if o.WaitTask != 0 && o.WaitTask != o.ID && slices.ContainsFunc(tasks, func(t store.Task) bool { return t.ID == o.WaitTask }) {
+			p.WaitTask = &o.WaitTask
+		}
+		if o.WaitNote != "" {
+			p.WaitNote = &o.WaitNote
+		}
+	}
+	if status == store.Scheduled && p.PlanStart == nil && (cur == nil || cur.PlanStart == "") {
+		planned := store.Planned
+		p.Status, status = &planned, planned
+	}
+	if status == store.Cancelled {
+		if o.CancelReason == "" {
+			o.CancelReason = o.Log
+		}
+		p.Reason = &o.CancelReason
+	}
+	if cur == nil {
+		if p.Status == nil {
+			p.Status = &status
+		}
+		s.e.holdDone(root, p.Commits, &p)
+		id, err := s.e.st.AddTask(root, session, p)
+		if err != nil {
+			return err
+		}
+		return s.setChecks(id, at, o.Checks)
+	}
+	if _, err := s.e.holdUpdate(*cur, &p); err != nil {
+		return err
+	}
+	if err := s.e.st.UpdateTask(cur.ID, session, p); err != nil {
+		return err
+	}
+	return s.setChecks(cur.ID, at, o.Checks)
+}
+
+func (s *summarizer) setChecks(id, at int64, checks []check) error {
+	for _, c := range checks {
+		if err := s.e.st.SetCheck(store.Check{TaskID: id, Kind: c.Kind, Result: c.Result, At: at, Note: c.Note}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runClaude 用本机的 claude 命令行无界面跑一次，返回按 schema 给出的结构化结果。
+// 不加载用户和项目的设置（插件、钩子都不启用，也就不会把这次调用当成一个会话登记），不给工具，不留会话记录。
+func runClaude(ctx context.Context, model, system, prompt, schema string) ([]byte, error) {
+	bin, err := exec.LookPath("claude")
+	if err != nil {
+		home, _ := os.UserHomeDir()
+		bin = filepath.Join(home, ".local", "bin", "claude")
+	}
+	cmd := exec.CommandContext(ctx, bin, "-p", "--model", model, "--no-session-persistence",
+		"--tools", "", "--strict-mcp-config", "--setting-sources", "", "--system-prompt", system,
+		"--output-format", "json", "--json-schema", schema)
+	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Dir = os.TempDir()
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("claude: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var r struct {
+		IsError          bool            `json:"is_error"`
+		Result           string          `json:"result"`
+		StructuredOutput json.RawMessage `json:"structured_output"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		return nil, fmt.Errorf("claude output: %w", err)
+	}
+	if r.IsError || len(r.StructuredOutput) == 0 {
+		return nil, fmt.Errorf("claude: %s", r.Result)
+	}
+	return r.StructuredOutput, nil
+}

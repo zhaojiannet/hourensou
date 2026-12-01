@@ -1,0 +1,197 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+type Message struct {
+	ID               int64
+	TaskID           int64
+	Project          string
+	Body             string
+	WantBy           string
+	Urgency          string
+	CreatedAt        int64
+	DeliveredSession string
+	DeliveredAt      int64
+	Reply            string
+	RepliedAt        int64
+}
+
+var Urgencies = []string{"normal", "soon", "now"}
+
+const msgCols = `id, COALESCE(task_id, 0), project, body, want_by, urgency, created_at,
+delivered_session, delivered_at, reply, replied_at`
+
+func scanMessage(r scanner) (Message, error) {
+	var m Message
+	err := r.Scan(&m.ID, &m.TaskID, &m.Project, &m.Body, &m.WantBy, &m.Urgency, &m.CreatedAt,
+		&m.DeliveredSession, &m.DeliveredAt, &m.Reply, &m.RepliedAt)
+	return m, err
+}
+
+// AddMessage 存一条反馈。Project 是项目根目录，新需求选「不确定」时为空。
+func (s *Store) AddMessage(m Message) (int64, error) {
+	if err := m.check(); err != nil {
+		return 0, err
+	}
+	res, err := s.db.Exec(`INSERT INTO messages (task_id, project, body, want_by, urgency, created_at) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?)`,
+		m.TaskID, m.Project, strings.TrimSpace(m.Body), m.WantBy, m.Urgency, s.now())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) Message(id int64) (Message, error) {
+	m, err := scanMessage(s.db.QueryRow(`SELECT `+msgCols+` FROM messages WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, fmt.Errorf("message #%d: %w", id, ErrNotFound)
+	}
+	return m, err
+}
+
+// Messages 返回最近的留言，新的在前。
+func (s *Store) Messages(limit int) ([]Message, error) {
+	return s.messages(`SELECT `+msgCols+` FROM messages ORDER BY id DESC LIMIT ?`, limit)
+}
+
+func (s *Store) TaskMessages(taskID int64) ([]Message, error) {
+	return s.messages(`SELECT `+msgCols+` FROM messages WHERE task_id = ? ORDER BY id DESC`, taskID)
+}
+
+// Unreplied 按任务统计还没回复的留言数，没挂任务的留言不算。
+func (s *Store) Unreplied() (map[int64]int, error) {
+	rows, err := s.db.Query(`SELECT task_id, count(*) FROM messages WHERE replied_at = 0 AND task_id != 0 GROUP BY task_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int{}
+	for rows.Next() {
+		var id int64
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+// Pending 返回还没有会话确认收到的留言，旧的在前。
+func (s *Store) Pending() ([]Message, error) {
+	return s.messages(`SELECT ` + msgCols + ` FROM messages WHERE delivered_at = 0 ORDER BY id`)
+}
+
+func (s *Store) messages(q string, args ...any) ([]Message, error) {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// Ack 记下某个会话已经读到这条留言。已经确认过的不再改。
+func (s *Store) Ack(id int64, session string) error {
+	if _, err := s.Message(id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE messages SET delivered_session = ?, delivered_at = ? WHERE id = ? AND delivered_at = 0`,
+		session, s.now(), id)
+	return err
+}
+
+// ReadOnPage 记在 delivered_session 里，表示是在本机页面上看到的，不是哪个会话确认的
+const ReadOnPage = "page"
+
+// AckAll 把还没确认的留言都记成已读：开发者在本机打开留言页就算看到了
+func (s *Store) AckAll(by string) error {
+	_, err := s.db.Exec(`UPDATE messages SET delivered_session = ?, delivered_at = ? WHERE delivered_at = 0`, by, s.now())
+	return err
+}
+
+// Reply 保存给提反馈的人的回复。能回复说明已经读到了，没确认过的顺带记成已送达。
+func (s *Store) Reply(id int64, session, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errors.New("reply text is required")
+	}
+	if err := s.Ack(id, session); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE messages SET reply = ?, replied_at = ? WHERE id = ?`, text, s.now(), id)
+	return err
+}
+
+// check 是新建和修改反馈共用的校验
+func (m Message) check() error {
+	if strings.TrimSpace(m.Body) == "" {
+		return errors.New("message body is required")
+	}
+	if err := CheckDate(m.WantBy); err != nil {
+		return err
+	}
+	if m.Urgency != "" && !slices.Contains(Urgencies, m.Urgency) {
+		return fmt.Errorf("unknown urgency %q", m.Urgency)
+	}
+	return nil
+}
+
+// ErrNotified 表示已经有会话确认收到这条反馈，提反馈的人那边不能再改、删。
+var ErrNotified = errors.New("message already sent to a session")
+
+// 还没有会话确认收到
+const msgUnsent = ` AND delivered_at = 0`
+
+// UpdateMessage 改留言的对象、内容、期限、紧急程度。unsentOnly 为真时只改还没有会话收到的，判断和修改在同一条语句里，不会跟会话确认抢。
+func (s *Store) UpdateMessage(m Message, unsentOnly bool) error {
+	if err := m.check(); err != nil {
+		return err
+	}
+	q := `UPDATE messages SET task_id = NULLIF(?, 0), project = ?, body = ?, want_by = ?, urgency = ? WHERE id = ?`
+	if unsentOnly {
+		q += msgUnsent
+	}
+	res, err := s.db.Exec(q, m.TaskID, m.Project, strings.TrimSpace(m.Body), m.WantBy, m.Urgency, m.ID)
+	if err != nil {
+		return err
+	}
+	return s.msgChanged(res, m.ID)
+}
+
+func (s *Store) DeleteMessage(id int64, unsentOnly bool) error {
+	q := `DELETE FROM messages WHERE id = ?`
+	if unsentOnly {
+		q += msgUnsent
+	}
+	res, err := s.db.Exec(q, id)
+	if err != nil {
+		return err
+	}
+	return s.msgChanged(res, id)
+}
+
+// msgChanged 在一行都没改到时分清是留言不存在，还是已经有会话收到了。
+func (s *Store) msgChanged(res sql.Result, id int64) error {
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	if _, err := s.Message(id); err != nil {
+		return err
+	}
+	return ErrNotified
+}

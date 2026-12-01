@@ -1,0 +1,483 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zhaojiannet/hourensou/internal/config"
+	"github.com/zhaojiannet/hourensou/internal/proc"
+	"github.com/zhaojiannet/hourensou/internal/store"
+)
+
+// testSummarizer 建一个假的 ~/.claude/projects，run 换成直接返回给定结果，并记下发给模型的内容
+func testSummarizer(t *testing.T, e *env, reply func(prompt string) (string, error)) (*summarizer, *[]string) {
+	t.Helper()
+	var prompts []string
+	s := &summarizer{e: e, dir: t.TempDir(), since: e.st.Now().Add(-time.Hour), retry: map[string]time.Time{},
+		kick: make(chan struct{}, 1), now: map[string]bool{}, ended: map[string]bool{}, skip: func(string) bool { return false },
+		alive: func(proc.Info) bool { return true },
+		run: func(_ context.Context, _, _, prompt, _ string) ([]byte, error) {
+			prompts = append(prompts, prompt)
+			out, err := reply(prompt)
+			return []byte(out), err
+		}}
+	// 每天复查跟钟点有关，默认关掉，免得测试结果随运行时间变；要测它的测试自己删掉这条
+	s.retry[metaReview] = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	return s, &prompts
+}
+
+// writeTranscript 写一个会话记录文件，并把修改时间往前拨，当作会话已经闲下来
+func writeTranscript(t *testing.T, s *summarizer, session, cwd string, at time.Time, lines ...string) string {
+	t.Helper()
+	dir := filepath.Join(s.dir, "-w-proj")
+	os.MkdirAll(dir, 0o700)
+	path := filepath.Join(dir, session+".jsonl")
+	var b strings.Builder
+	for i, text := range lines {
+		ts := at.Add(time.Duration(i) * time.Second).UTC().Format(time.RFC3339)
+		if strings.HasPrefix(text, "claude:") {
+			fmt.Fprintf(&b, `{"type":"assistant","sessionId":%q,"cwd":%q,"timestamp":%q,"message":{"content":[{"type":"text","text":%q}]}}`+"\n",
+				session, cwd, ts, strings.TrimPrefix(text, "claude:"))
+			continue
+		}
+		fmt.Fprintf(&b, `{"type":"user","sessionId":%q,"cwd":%q,"entrypoint":"cli","timestamp":%q,"origin":{"kind":"human"},"message":{"content":%q}}`+"\n",
+			session, cwd, ts, text)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(b.String())
+	f.Close()
+	old := s.e.st.Now().Add(-config.DefaultIdleMinutes*time.Minute - time.Second)
+	os.Chtimes(path, old, old)
+	return path
+}
+
+func TestSummarizeAddsTask(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "fix: 笔记导出分批查询")
+	sha := strings.TrimSpace(gitRun(t, root, "rev-parse", "--short", "HEAD"))
+	s, prompts := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"add","title":"笔记导出变快","status":"done","progress":100,"log":"改成分批查询并提交","commits":[%q,"deadbee"]}]}`, sha), nil
+	})
+	now := e.st.Now()
+	path := writeTranscript(t, s, "s1", root, now.Add(-10*time.Minute), "笔记导出太慢，查一下", "claude:改好了，已经提交")
+	s.tick(context.Background())
+
+	if len(*prompts) != 1 {
+		t.Fatalf("应调用一次模型，实际 %d 次", len(*prompts))
+	}
+	p := (*prompts)[0]
+	if !strings.Contains(p, "笔记导出太慢") || !strings.Contains(p, sha) || !strings.Contains(p, "还没推送") {
+		t.Fatalf("发给模型的内容缺东西:\n%s", p)
+	}
+	tasks, _ := e.st.Tasks(root)
+	if len(tasks) != 1 {
+		t.Fatalf("tasks = %+v", tasks)
+	}
+	tk := tasks[0]
+	// 提交还没推送，按 holdDone 记成进行中·待推送，推送后由页面服务自动完成
+	if tk.Title != "笔记导出变快" || tk.Status != store.Doing || tk.Stage != store.Push || !tk.AutoDone || tk.LastSession != "s1" {
+		t.Fatalf("task = %+v", tk)
+	}
+	if cs, _ := e.st.Commits(tk.ID); len(cs) != 1 || cs[0] != sha {
+		t.Fatalf("只能挂列表里有的提交，commits = %v", cs)
+	}
+	off, _, _ := e.st.TranscriptOffset(path)
+	if fi, _ := os.Stat(path); off != fi.Size() {
+		t.Fatalf("整理完应记下位置，offset = %d", off)
+	}
+
+	// 没有新内容就不再调用
+	s.tick(context.Background())
+	if len(*prompts) != 1 {
+		t.Fatalf("没有新内容不应再调用，实际 %d 次", len(*prompts))
+	}
+}
+
+func TestSummarizeWaitsForIdle(t *testing.T) {
+	e := testEnv(t)
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	path := writeTranscript(t, s, "s1", t.TempDir(), e.st.Now().Add(-time.Minute), "在做")
+	now := e.st.Now()
+	os.Chtimes(path, now, now)
+	s.tick(context.Background())
+	if len(*prompts) != 0 {
+		t.Fatal("会话还没闲下来，不应整理")
+	}
+}
+
+func TestSummarizeNow(t *testing.T) {
+	e := testEnv(t)
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	path := writeTranscript(t, s, "s1", t.TempDir(), e.st.Now().Add(-time.Minute), "开始做导出")
+	now := e.st.Now()
+	os.Chtimes(path, now, now)
+
+	s.Now(filepath.Join(t.TempDir(), "x", "s2.jsonl"), 0, false)
+	s.Now(path, 0, false)
+	select {
+	case <-s.kick:
+	case <-time.After(5 * time.Second):
+		t.Fatal("点名后应马上叫醒整理循环")
+	}
+	s.tick(context.Background())
+	if len(*prompts) != 1 {
+		t.Fatalf("钩子点名的会话不等空闲，马上整理: %d", len(*prompts))
+	}
+	if len(s.now) != 0 {
+		t.Errorf("projects 目录外的路径不理，点名用过就清掉: %v", s.now)
+	}
+	writeTranscript(t, s, "s1", t.TempDir(), e.st.Now(), "接着做")
+	os.Chtimes(path, now, now)
+	s.tick(context.Background())
+	if len(*prompts) != 1 {
+		t.Fatal("点名只管一次，之后照常等空闲")
+	}
+}
+
+func TestSummarizeSkipsOldSessions(t *testing.T) {
+	e := testEnv(t)
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	path := writeTranscript(t, s, "old", t.TempDir(), e.st.Now().Add(-3*time.Hour), "开始自动整理之前的对话")
+	s.tick(context.Background())
+	if len(*prompts) != 0 {
+		t.Fatal("开始自动整理之前开的会话，旧内容不应整理")
+	}
+	off, ok, _ := e.st.TranscriptOffset(path)
+	if fi, _ := os.Stat(path); !ok || off != fi.Size() {
+		t.Fatalf("应从文件末尾开始记，offset = %d", off)
+	}
+	// 之后新增的内容照常整理
+	writeTranscript(t, s, "old", t.TempDir(), e.st.Now().Add(-5*time.Minute), "新的需求")
+	s.tick(context.Background())
+	if len(*prompts) != 1 || strings.Contains((*prompts)[0], "之前的对话") {
+		t.Fatalf("只应整理新增的内容: %v", *prompts)
+	}
+}
+
+func TestSummarizeRetriesOnError(t *testing.T) {
+	e := testEnv(t)
+	fail := true
+	s, prompts := testSummarizer(t, e, func(string) (string, error) {
+		if fail {
+			return "", errors.New("claude: not logged in")
+		}
+		return `{"ops":[]}`, nil
+	})
+	path := writeTranscript(t, s, "s1", t.TempDir(), e.st.Now().Add(-5*time.Minute), "做点事")
+	s.tick(context.Background())
+	if off, _, _ := e.st.TranscriptOffset(path); off != 0 {
+		t.Fatalf("失败时不应前进，offset = %d", off)
+	}
+	s.tick(context.Background())
+	if len(*prompts) != 1 {
+		t.Fatal("失败后应隔一段时间再试")
+	}
+	fail = false
+	base := e.st.Now()
+	e.st.Now = func() time.Time { return base.Add(summarizeRetry + time.Minute) }
+	s.tick(context.Background())
+	if off, _, _ := e.st.TranscriptOffset(path); len(*prompts) != 2 || off == 0 {
+		t.Fatalf("到时间应重试并前进: calls=%d offset=%d", len(*prompts), off)
+	}
+}
+
+func TestSummarizeApplyGuards(t *testing.T) {
+	e := testEnv(t)
+	root, other := t.TempDir(), t.TempDir()
+	doing, planned, push, auto := store.Doing, store.Planned, store.Push, true
+	mine, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("标签系统改版"), Status: &doing})
+	foreign, _ := e.st.AddTask(other, "s0", store.Patch{Title: ptrS("别的项目"), Status: &doing})
+	held, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("等推送的"), Status: &doing, Stage: &push, AutoDone: &auto})
+	blockedNote := "等运维开权限"
+	blocked, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("导出到共享盘"), Status: &doing, WaitNote: &blockedNote})
+	later, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("报表改版"), Status: &planned})
+	bad, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("搜索提速"), Status: &doing})
+
+	ops := fmt.Sprintf(`{"ops":[
+{"action":"update","id":%d,"status":"doing","stage":"verify","progress":80,"wait_note":"等客户给测试账号","log":"标签规则改完",
+ "checks":[{"kind":"review","result":"pass"},{"kind":"e2e","result":"fail","note":"兑换页超时"}]},
+{"action":"update","id":%d,"status":"done","log":"不该改别的项目"},
+{"action":"update","id":%d,"status":"done","stage":"commit","wait_note":"x","log":"不该改自动完成的状态和阶段"},
+{"action":"update","id":%d,"stage":"commit","unblock":true,"log":"权限开好了"},
+{"action":"update","id":%d,"stage":"verify","log":"计划中的不设阶段"},
+{"action":"update","id":%d,"stage":"push","progress":50,"log":"程序阶段不归整理设"},
+{"action":"add","title":"图片压缩","status":"scheduled","log":"先记下"},
+{"action":"add","title":"旧报表","status":"cancelled","log":"用户说不做了"},
+{"action":"add","title":"首页改版","status":"doing","stage":"commit","log":"改好待提交","checks":[{"kind":"review","result":"pass"}]}]}`,
+		mine, foreign, held, blocked, later, bad)
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return ops, nil })
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "标签改版做完了，等我确认")
+	s.tick(context.Background())
+
+	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], `"stage": "push"`) || !strings.Contains((*prompts)[0], `"wait_note": "等运维开权限"`) {
+		t.Fatalf("发给模型的任务里应有阶段和受阻: %v", *prompts)
+	}
+	if tk, _ := e.st.Task(mine); tk.Status != store.Doing || tk.Stage != store.Verify || tk.WaitNote != "等客户给测试账号" || tk.Progress != 80 || tk.LastSession != "s1" {
+		t.Fatalf("进行中的任务应改阶段、记受阻: %+v", tk)
+	}
+	cs, _ := e.st.Checks()
+	if c := cs[mine]; len(c) != 2 || c[0].Kind != store.CheckReview || c[0].Result != store.CheckPass ||
+		c[1].Kind != store.CheckE2E || c[1].Result != store.CheckFail || c[1].Note != "兑换页超时" {
+		t.Fatalf("检查结果应记下: %+v", c)
+	}
+	if tk, _ := e.st.Task(foreign); tk.Status != store.Doing {
+		t.Fatalf("不应改别的项目的任务: %+v", tk)
+	}
+	if tk, _ := e.st.Task(held); tk.Status != store.Doing || tk.Stage != store.Push || !tk.AutoDone || tk.WaitNote != "" {
+		t.Fatalf("自动完成的任务状态和阶段归程序管: %+v", tk)
+	}
+	if tk, _ := e.st.Task(blocked); tk.WaitNote != "" || tk.WaitTask != 0 || tk.Stage != store.Commit {
+		t.Fatalf("unblock 应解除受阻: %+v", tk)
+	}
+	if tk, _ := e.st.Task(later); tk.Status != store.Planned || tk.Stage != store.Dev {
+		t.Fatalf("不是进行中的不设阶段: %+v", tk)
+	}
+	if tk, _ := e.st.Task(bad); tk.Stage != store.Dev || tk.Progress != 0 {
+		t.Fatalf("不认识的阶段整条跳过: %+v", tk)
+	}
+	tasks, _ := e.st.Tasks(root)
+	got := map[string]store.Task{}
+	for _, tk := range tasks {
+		got[tk.Title] = tk
+	}
+	if got["图片压缩"].Status != store.Planned {
+		t.Fatalf("已排期没给日期时记成未排期: %+v", got["图片压缩"])
+	}
+	if got["旧报表"].Status != store.Cancelled {
+		t.Fatalf("取消没给原因时用 log 当原因: %+v", got["旧报表"])
+	}
+	if tk := got["首页改版"]; tk.Status != store.Doing || tk.Stage != store.Commit || len(cs[tk.ID]) != 1 {
+		t.Fatalf("新建的任务也要带上阶段和检查: %+v %+v", tk, cs[tk.ID])
+	}
+}
+
+func TestSummarizeSkipsExcludedKeepsClaudeReport(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	c := config.Config{Port: config.DefaultPort, Exclude: []string{root}}
+	if err := c.Save(e.dataDir); err != nil {
+		t.Fatal(err)
+	}
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "隐藏的项目")
+	writeTranscript(t, s, "s2", t.TempDir(), e.st.Now().Add(-5*time.Minute), "claude:已经改好，正式站显示对了")
+	s.tick(context.Background())
+	if len(*prompts) != 1 || strings.Contains((*prompts)[0], "隐藏的项目") || !strings.Contains((*prompts)[0], "已经改好，正式站显示对了") {
+		t.Fatalf("隐藏的项目不整理；只有 Claude 汇报结果的也要整理: %v", *prompts)
+	}
+}
+
+func TestSummarySchemaIsJSON(t *testing.T) {
+	var v map[string]any
+	if err := json.Unmarshal([]byte(summarySchema), &v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCorrectionsFeedBack(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	doing, verify, planned := store.Doing, store.Verify, store.Planned
+	note := "等设计定稿"
+	id, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("导出格式"), Status: &doing, Stage: &verify, WaitNote: &note, By: store.ByAuto})
+
+	// 命令行改后台整理的结果，记成一条纠正；改自己手动记的不算
+	if err := e.st.UpdateTask(id, "s1", store.Patch{Status: &planned, Log: "先放一放", By: store.ByManual}); err != nil {
+		t.Fatal(err)
+	}
+	e.st.UpdateTask(id, "s1", store.Patch{Title: ptrS("导出格式（CSV）"), By: store.ByManual})
+	cs, err := e.st.Corrections(10)
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("corrections = %+v, %v", cs, err)
+	}
+	if c := cs[0]; !strings.Contains(c.Before, "doing·verify（受阻：等设计定稿）") || !strings.Contains(c.After, "planned") || c.Note != "先放一放" {
+		t.Fatalf("correction = %+v", c)
+	}
+
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	writeTranscript(t, s, "s2", root, e.st.Now().Add(-5*time.Minute), "这个也以后再说")
+	s.tick(context.Background())
+	if len(*prompts) == 0 || !strings.Contains((*prompts)[0], "用户以前改过的整理结果") || !strings.Contains((*prompts)[0], "先放一放") {
+		t.Fatalf("整理时应带上用户的纠正: %v", *prompts)
+	}
+}
+
+func TestDailyReview(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	doing, planned := store.Doing, store.Planned
+	a, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("标签系统"), Status: &doing})
+	e.st.AddTask(root, "s0", store.Patch{Title: ptrS("图片压缩"), Status: &planned})
+	e.st.RecordReply("s0", root, "标签系统已经做完并提交")
+
+	ops := fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"status":"done","log":"回复里说已经做完"},{"action":"add","title":"不该新建","log":"x"}]}`, a)
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return ops, nil })
+	delete(s.retry, metaReview)
+	morning := time.Date(2026, 12, 3, config.DefaultReviewHour, 5, 0, 0, time.Local)
+	e.st.Now = func() time.Time { return morning.Add(-time.Hour) }
+	s.tick(context.Background())
+	if len(*prompts) != 0 {
+		t.Fatal("还没到钟点，不应复查")
+	}
+	e.st.Now = func() time.Time { return morning }
+	s.tick(context.Background())
+	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], "标签系统已经做完并提交") {
+		t.Fatalf("应复查一次并带上最近的回复: %v", *prompts)
+	}
+	if tk, _ := e.st.Task(a); tk.Status != store.Done {
+		t.Fatalf("复查应能改正状态: %+v", tk)
+	}
+	if tasks, _ := e.st.Tasks(root); len(tasks) != 2 {
+		t.Fatalf("复查不应新建任务: %d 条", len(tasks))
+	}
+	s.tick(context.Background())
+	if len(*prompts) != 1 {
+		t.Fatal("一天只复查一次")
+	}
+}
+
+func TestSummarizeSource(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	doing := store.Doing
+	filled, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("标签系统改版"), Status: &doing, Source: ptrS("客服反馈 · 鈴木")})
+	ops := fmt.Sprintf(`{"ops":[
+{"action":"add","title":"相册支持按地点分组","status":"doing","source":"客户反馈 · 山田","log":"分组规则写好了"},
+{"action":"update","id":%d,"source":"客户反馈","log":"标签规则改完"}]}`, filled)
+	s, _ := testSummarizer(t, e, func(string) (string, error) { return ops, nil })
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "山田想按地点看相册")
+	s.tick(context.Background())
+
+	tasks, _ := e.st.Tasks(root)
+	for _, tk := range tasks {
+		switch tk.Title {
+		case "相册支持按地点分组":
+			if tk.Source != "客户反馈 · 山田" {
+				t.Errorf("新建的任务应记下来源: %+v", tk)
+			}
+		case "标签系统改版":
+			if tk.Source != "客服反馈 · 鈴木" {
+				t.Errorf("已有的来源不应被改: %+v", tk)
+			}
+		}
+	}
+}
+
+func TestSummarizeUsesRenames(t *testing.T) {
+	e := testEnv(t)
+	cfg, _ := config.Load(e.dataDir)
+	cfg.Rename("山田", "山田さん")
+	if err := cfg.Save(e.dataDir); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	s, _ := testSummarizer(t, e, func(string) (string, error) {
+		return `{"ops":[{"action":"add","title":"相册支持按地点分组","status":"doing","source":"山田","log":"分组规则写好了"}]}`, nil
+	})
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "山田想按地点看相册")
+	s.tick(context.Background())
+	if tasks, _ := e.st.Tasks(root); len(tasks) != 1 || tasks[0].Source != "山田さん" {
+		t.Errorf("记成旧名的应换成设置里改过的名字: %+v", tasks)
+	}
+}
+
+func TestSummarizeSkipsDroppedSource(t *testing.T) {
+	e := testEnv(t)
+	cfg, _ := config.Load(e.dataDir)
+	cfg.Drop("山田")
+	if err := cfg.Save(e.dataDir); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	s, _ := testSummarizer(t, e, func(string) (string, error) {
+		return `{"ops":[{"action":"add","title":"相册支持按地点分组","status":"doing","source":"山田","log":"分组规则写好了"}]}`, nil
+	})
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "山田想按地点看相册")
+	s.tick(context.Background())
+	if tasks, _ := e.st.Tasks(root); len(tasks) != 1 || tasks[0].Source != "" {
+		t.Errorf("设置里删掉的来源不应再记: %+v", tasks)
+	}
+}
+
+// closeEnv 建一个项目：会话 s1 做着两件事，最后一轮回复说其中一件做完了
+func closeEnv(t *testing.T) (*env, string, int64, int64) {
+	t.Helper()
+	e := testEnv(t)
+	root := t.TempDir()
+	doing := store.Doing
+	a, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("相册支持按地点分组"), Status: &doing})
+	b, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("夜间模式"), Status: &doing})
+	e.st.RecordReply("s1", root, "按地点分组已经上线，试了三个相册都对；夜间模式刚开了个头，下次接着做")
+	e.st.RegisterProc(4242, "Tue Dec 1 10:00:00 2026", "s1", root)
+	return e, root, a, b
+}
+
+func closeReply(a int64) func(string) (string, error) {
+	return func(prompt string) (string, error) {
+		if !strings.Contains(prompt, "这个会话里登记、更新过、还没完成的任务") {
+			return `{"ops":[]}`, nil
+		}
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"status":"done","log":"按地点分组已上线"},{"action":"update","id":999,"status":"done"}]}`, a), nil
+	}
+}
+
+func TestCloseOnSessionEnd(t *testing.T) {
+	e, root, a, b := closeEnv(t)
+	s, prompts := testSummarizer(t, e, closeReply(a))
+	path := writeTranscript(t, s, "s1", root, e.st.Now().Add(-time.Minute), "做按地点分组")
+	os.Chtimes(path, e.st.Now(), e.st.Now()) // 刚说完就关，还没闲下来
+	s.now[path], s.ended[path] = true, true
+	s.tick(context.Background())
+	if len(*prompts) != 2 || !strings.Contains((*prompts)[1], "下次接着做") {
+		t.Fatalf("先整理剩下的对话，再拿最后的回复收尾: %d 次 %v", len(*prompts), *prompts)
+	}
+	if tk, _ := e.st.Task(a); tk.Status != store.Done {
+		t.Errorf("回复说做完的标完成: %+v", tk)
+	}
+	if tk, _ := e.st.Task(b); tk.Status != store.Doing {
+		t.Errorf("没做完的保持原样: %+v", tk)
+	}
+	if ps, _ := e.st.Procs(); len(ps) != 0 {
+		t.Errorf("收尾后不再看这个会话的进程: %+v", ps)
+	}
+	s.tick(context.Background())
+	if len(*prompts) != 2 {
+		t.Errorf("只收尾一次: %d", len(*prompts))
+	}
+}
+
+func TestCloseDeadSession(t *testing.T) {
+	e, root, a, _ := closeEnv(t)
+	s, prompts := testSummarizer(t, e, closeReply(a))
+	s.tick(context.Background())
+	if len(*prompts) != 0 {
+		t.Fatalf("进程还在的会话不收尾: %v", *prompts)
+	}
+	s.alive = func(proc.Info) bool { return false }
+	path := writeTranscript(t, s, "s1", root, e.st.Now(), "关窗口前最后一句")
+	os.Chtimes(path, e.st.Now(), e.st.Now()) // 刚写完，还没闲下来
+	s.tick(context.Background())
+	if len(*prompts) != 0 {
+		t.Fatalf("进程没了但对话还没整理完，先等: %v", *prompts)
+	}
+	old := e.st.Now().Add(-time.Hour)
+	os.Chtimes(path, old, old)
+	s.tick(context.Background())
+	if len(*prompts) != 2 || !strings.Contains((*prompts)[1], "下次接着做") {
+		t.Fatalf("对话整理完再拿最后的回复收尾: %d 次", len(*prompts))
+	}
+	if tk, _ := e.st.Task(a); tk.Status != store.Done {
+		t.Errorf("直接关窗口的会话也收尾: %+v", tk)
+	}
+}

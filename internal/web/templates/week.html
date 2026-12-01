@@ -1,0 +1,19 @@
+{{define "body"}}{{$l := .L}}{{with .Body}}
+<div class="mb-6 flex flex-wrap items-center justify-between gap-4"><div class="flex flex-wrap items-baseline gap-x-3"><h1 class="text-2xl/8 font-semibold">{{.Title}}</h1><div class="overflow-hidden"><p class="{{c "sepRow"}} {{c "muted"}} tabular-nums"><span class="{{c "sepItem"}}">{{.Range}}</span>{{with .Pulse}}<span class="{{c "sepItem"}}">{{template "statGroup" .}}</span>{{end}}</p></div></div>
+<div class="flex items-center gap-2"><a class="grid size-8 place-items-center rounded-md bg-white ring-1 ring-zinc-950/10 hover:bg-zinc-50 dark:bg-white/5 dark:ring-white/15 dark:hover:bg-white/10" href="{{$l.Base}}/week?w={{.Prev}}" aria-label="{{$l.T "prev"}}" title="{{$l.T "prev"}}">{{template "icon-chevron" "rotate-180 text-zinc-700 dark:text-zinc-300"}}</a>
+{{- if .Next}}<a class="grid size-8 place-items-center rounded-md bg-white ring-1 ring-zinc-950/10 hover:bg-zinc-50 dark:bg-white/5 dark:ring-white/15 dark:hover:bg-white/10" href="{{$l.Base}}/week?w={{.Next}}" aria-label="{{$l.T "next"}}" title="{{$l.T "next"}}">{{template "icon-chevron" "text-zinc-700 dark:text-zinc-300"}}</a>
+{{- else}}<span class="grid size-8 place-items-center rounded-md bg-white ring-1 ring-zinc-950/10 dark:bg-white/5 dark:ring-white/15" aria-label="{{$l.T "next_none"}}" title="{{$l.T "next_none"}}">{{template "icon-chevron" "text-zinc-300 dark:text-zinc-600"}}</span>{{end}}
+<button class="ml-2 {{c "primary"}} px-3 py-1.5" type="button" id="copy" data-done="{{$l.T "copied"}}"><span id="copy-label">{{$l.T "copy"}}</span></button></div></div>
+<div class="grid items-start gap-6 lg:grid-cols-3">
+{{- range .Groups}}
+<section class="overflow-hidden {{c "panel"}}"><h2 class="flex items-center gap-2 border-b {{c "line"}} px-4 py-3 {{c "subhead"}} bg-zinc-50 dark:bg-white/5">{{template "dot" .Kind}}{{.Name}}<span class="font-normal {{c "muted"}} tabular-nums">{{len .Items}}</span></h2>
+{{- if .Items}}
+<ul class="{{c "divide"}}">{{range .Items}}<li class="px-4 py-3"><a class="{{c "title"}}" href="{{$l.Base}}/task/{{.ID}}">{{.Title}}</a><div class="mt-0.5 flex flex-wrap items-center justify-between gap-x-4"><span class="flex flex-wrap gap-x-3 {{c "muted"}} tabular-nums"><span>{{.Project}}</span>{{if .Pct}}<span>{{.Progress}}%</span>{{end}}</span><span class="tabular-nums">{{if .Finished}}<span class="whitespace-nowrap {{c "muted"}}">{{.Finished}}</span>{{else}}{{template "due" dict "L" $l "C" .}}{{end}}</span></div>{{if .Wait}}<p class="mt-1 {{c "waitLine"}}">{{template "wait" dict "L" $l "W" .Wait}}</p>{{end}}</li>{{end}}</ul>
+{{- else}}
+<p class="px-4 py-3 {{c "muted"}}">{{$l.T "none"}}</p>
+{{- end}}
+</section>
+{{- end}}
+</div>
+<template id="report-text">{{.Report}}</template>
+{{end}}{{end}}

@@ -1,0 +1,70 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "preview/zh/by-project.html",
+          "preview/ja/by-project.html",
+          "preview/en/by-project.html"
+        ],
+        "createdAt": "2026-12-01T02:45:44.439Z",
+        "reason": "Claude 判断: 列表面板本身不加内边距，每一行自带 px-4 py-3（或 px-4 py-2.5），检测器只看了面板这一层"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "preview/zh/week.html",
+          "preview/ja/week.html",
+          "preview/en/week.html"
+        ],
+        "createdAt": "2026-12-01T02:45:44.469Z",
+        "reason": "Claude 判断: 列表面板本身不加内边距，每一行自带 px-4 py-3（或 px-4 py-2.5），检测器只看了面板这一层"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "preview/zh/message.html",
+          "preview/ja/message.html",
+          "preview/en/message.html"
+        ],
+        "createdAt": "2026-12-01T02:45:44.495Z",
+        "reason": "Claude 判断: 列表面板本身不加内边距，每一行自带 px-4 py-3（或 px-4 py-2.5），检测器只看了面板这一层"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "preview/zh/task.html",
+          "preview/ja/task.html",
+          "preview/en/task.html"
+        ],
+        "createdAt": "2026-12-01T02:45:44.524Z",
+        "reason": "Claude 判断: 列表面板本身不加内边距，每一行自带 px-4 py-3（或 px-4 py-2.5），检测器只看了面板这一层"
+      },
+      {
+        "rule": "gray-on-color",
+        "value": "*",
+        "files": [
+          "preview/style.css"
+        ],
+        "createdAt": "2026-12-01T02:45:44.553Z",
+        "reason": "Claude 判断: style.css 是 Tailwind 生成的压缩文件，检测器把无关类名配对；amber-500 只用在 6px 状态圆点上，圆点上没有文字"
+      },
+      {
+        "rule": "gray-on-color",
+        "value": "*",
+        "files": [
+          "internal/web/assets/style.css"
+        ],
+        "createdAt": "2026-12-01T06:57:20.636Z",
+        "reason": "Claude 判断: style.css 是 Tailwind 生成的压缩文件，检测器把无关类名配对；bg-amber-500 只用在 6px 状态圆点（dotClasses）和 4px 进度条填充（barClasses）上，两处都没有文字"
+      }
+    ]
+  }
+}

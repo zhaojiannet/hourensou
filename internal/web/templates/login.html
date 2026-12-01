@@ -1,0 +1,18 @@
+{{define "login"}}{{template "head" dict "L" .L "Title" (.L.T "login_title") "Build" .Build}}
+<main class="flex min-h-dvh items-center justify-center px-4 py-16">
+<form class="w-full max-w-sm {{c "panel"}} p-6 sm:p-8" method="post" action="/login">
+<div class="flex items-center gap-2">{{template "logo"}}<span class="font-semibold tracking-wide">報連相</span><span class="font-medium {{c "muted"}}">Hourensou</span></div>
+<h1 class="mt-6 text-lg/7 font-semibold">{{.L.T "login_title"}}</h1>
+<input type="hidden" name="next" value="{{.Next}}">
+<label class="mt-4 flex flex-col"><span class="sr-only">{{.L.T "login_password"}}</span>
+<input class="{{c "field"}} py-2" type="password" name="password" required autofocus autocomplete="current-password"{{if .Wrong}} aria-invalid="true" aria-describedby="login-error"{{end}}></label>
+{{- if .Wrong}}
+<p class="mt-2 text-red-700 dark:text-red-400" id="login-error" role="alert">{{.L.T "login_wrong"}}</p>
+{{- end}}
+<button class="mt-5 w-full {{c "primary"}} px-4 py-2" type="submit">{{.L.T "login_submit"}}</button>
+<p class="mt-4 {{c "small"}} text-pretty {{c "muted"}}">{{.L.T "login_hint"}}</p>
+</form>
+</main>
+</body>
+</html>
+{{end}}

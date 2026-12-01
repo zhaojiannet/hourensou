@@ -1,0 +1,42 @@
+{{define "layout"}}{{template "head" dict "L" .L "Title" .Title "Build" .Build}}
+<header class="sticky top-0 z-10 border-b border-zinc-950/5 bg-white/80 backdrop-blur-md dark:border-white/10 dark:bg-zinc-900/80">
+  <div class="mx-auto flex h-14 max-w-7xl items-center gap-4 px-4 sm:gap-6 sm:px-6 lg:px-8">
+    <a class="flex shrink-0 items-center gap-2" href="{{.L.Base}}/">{{template "logo"}}<span class="font-semibold tracking-wide max-sm:sr-only">報連相</span><span class="font-medium {{c "muted"}} max-md:hidden">Hourensou</span></a>
+    <nav class="{{c "seg"}}"><a class="{{c "segA"}}" href="{{.L.Base}}/"{{if eq .Nav "board"}} aria-current="page"{{end}}>{{.L.T "board"}}</a><a class="{{c "segA"}}" href="{{.L.Base}}/week"{{if eq .Nav "week"}} aria-current="page"{{end}}>{{.L.T "nav_week"}}</a><a class="{{c "segA"}}" href="{{.L.Base}}/message"{{if eq .Nav "message"}} aria-current="page"{{end}}>{{.L.T "nav_msg"}}</a></nav>
+    <div class="ml-auto flex items-center gap-4">
+    <details class="relative"><summary class="flex cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-zinc-600 hover:bg-zinc-950/5 dark:text-zinc-300 dark:hover:bg-white/10 [&::-webkit-details-marker]:hidden" title="{{.L.T "share"}}">{{template "icon-share"}}<span class="max-sm:sr-only">{{.L.T "share"}}</span></summary>
+      <div class="absolute right-0 z-20 mt-1 w-80 max-w-[calc(100vw-2rem)] {{c "panel"}} flex flex-col gap-3 p-4 shadow-lg">
+      {{- if .Share}}<label class="flex flex-col gap-1.5"><span class="{{c "muted"}}">{{.L.T "share_hint"}}</span><input class="{{c "field"}} h-9" id="share-url" type="text" value="{{.Share}}" readonly></label>
+      <div class="flex justify-end"><button class="{{c "secondary"}}" type="button" data-copy="share-url" data-done="{{.L.T "share_copied"}}">{{.L.T "share_copy"}}</button></div>
+      {{- if .SharePW}}<p class="{{c "small"}} {{c "muted"}}">{{.L.T "share_pw"}}</p>{{end}}
+      {{- else}}<p class="{{c "muted"}}">{{.L.T "share_no_lan"}}</p>{{end}}</div></details>
+    {{- if .Local}}<a class="flex items-center gap-1.5 rounded-md px-2 py-1 text-zinc-600 hover:bg-zinc-950/5 aria-[current=page]:bg-zinc-950/5 aria-[current=page]:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/10 dark:aria-[current=page]:bg-white/10 dark:aria-[current=page]:text-white" href="{{.L.Base}}/settings" title="{{.L.T "settings"}}"{{if eq .Nav "settings"}} aria-current="page"{{end}}>{{template "icon-gear"}}<span class="max-sm:sr-only">{{.L.T "settings"}}</span></a>{{end}}
+    {{- if gt (len .Langs) 1}}
+    <details class="relative"><summary class="flex cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-zinc-600 hover:bg-zinc-950/5 dark:text-zinc-300 dark:hover:bg-white/10 [&::-webkit-details-marker]:hidden" aria-label="{{.L.T "lang"}}" title="{{.L.T "lang"}}">{{template "icon-language"}}<span class="max-sm:hidden">{{.L.Name}}</span></summary>
+      <div class="absolute right-0 z-20 mt-1 min-w-32 {{c "panel"}} p-1 shadow-lg">{{range .Langs}}<a class="block rounded-md px-3 py-1.5 whitespace-nowrap hover:bg-zinc-950/5 aria-[current=true]:font-medium dark:hover:bg-white/10" href="{{.Href}}" hreflang="{{.Code}}" lang="{{.HTML}}"{{if .Current}} aria-current="true"{{end}}>{{.Name}}</a>{{end}}</div></details>{{end}}
+    </div>
+  </div>
+</header>
+<main class="mx-auto max-w-7xl px-4 pt-8 pb-16 sm:px-6 lg:px-8">
+{{template "body" .}}
+</main>
+<footer class="mx-auto flex max-w-7xl flex-col items-center gap-3 px-4 pb-10 {{c "muted"}} sm:px-6 lg:px-8">
+{{- with .Pulse}}<p class="tabular-nums">{{template "statGroup" index . 1}}</p>{{end}}
+{{- if not .Local}}<p>{{.L.T "footer"}}</p>{{end}}
+</footer>
+<script src="/static/app.js?v={{.Build}}"></script>
+</body>
+</html>
+{{end}}
+
+{{define "heading"}}<div class="mb-6 flex flex-wrap items-start justify-between gap-4"><div class="min-w-0"><h1 class="text-2xl/8 font-semibold">{{.L.T "board"}}</h1>
+<div class="mt-1 overflow-hidden"><p class="{{c "sepRow"}} {{c "muted"}} tabular-nums"><span class="{{c "sepItem"}}">{{.Today}}</span>{{with .Pulse}}{{with index . 0}}<span class="{{c "sepItem"}}"><span class="sr-only">{{.Label}}</span>{{template "statItems" .}}</span>{{end}}{{end}}{{with .Updated}}<span class="{{c "sepItem"}}">{{.}}</span>{{end}}</p></div></div>
+<div class="{{c "seg"}}"><a class="{{c "segA"}}" href="{{.L.Base}}/"{{if eq .Cur "status"}} aria-current="page"{{end}}>{{.L.T "by_status"}}</a><a class="{{c "segA"}}" href="{{.L.Base}}/by-project"{{if eq .Cur "project"}} aria-current="page"{{end}}>{{.L.T "by_project"}}</a></div></div>{{end}}
+
+{{/* 设置页顶上的标题和「常规｜访客」切换，.Cur 是当前标签，.Hint 是标题下的说明 */}}
+{{define "setHead"}}<div><div class="flex items-center justify-between gap-4"><h1 class="text-2xl/8 font-semibold">{{.L.T "settings"}}</h1>
+<div class="{{c "seg"}}"><a class="{{c "segA"}}" href="{{.L.Base}}/settings"{{if eq .Cur "general"}} aria-current="page"{{end}}>{{.L.T "set_tab_general"}}</a><a class="{{c "segA"}}" href="{{.L.Base}}/settings/visitors"{{if eq .Cur "visitors"}} aria-current="page"{{end}}>{{.L.T "set_tab_visitors"}}</a></div></div><p class="mt-1 {{c "muted"}}">{{.Hint}}</p></div>{{end}}
+
+{{/* GitHub 那项显示提交数，悬停看提交和推送 */}}
+{{define "statItems"}}<span class="inline-flex items-center gap-4">{{range .Items}}<span class="inline-flex cursor-help items-center gap-1" title="{{.Title}}">{{template "icon-act" .Key}}<span>{{.Label}}</span><span class="ml-0.5 {{c "dark"}}">{{if .OK}}{{.N}}{{else}}—{{end}}</span>{{with .Alert}}<span class="ml-1 font-medium text-red-600 dark:text-red-400">{{.}}</span>{{end}}</span>{{end}}</span>{{end}}
+{{define "statGroup"}}<span class="inline-flex items-center gap-3">{{with .Label}}<span>{{.}}</span>{{end}}{{template "statItems" .}}</span>{{end}}

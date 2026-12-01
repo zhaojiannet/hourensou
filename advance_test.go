@@ -1,0 +1,237 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zhaojiannet/hourensou/internal/activity"
+	"github.com/zhaojiannet/hourensou/internal/store"
+)
+
+func gitRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// gitRepo 的 origin 看起来是 GitHub 的 acme/site，推送实际推到本地裸仓库
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	remote, work := filepath.Join(dir, "remote.git"), filepath.Join(dir, "work")
+	gitRun(t, dir, "init", "-q", "--bare", "-b", "main", remote)
+	gitRun(t, dir, "init", "-q", "-b", "main", work)
+	gitRun(t, work, "remote", "add", "origin", "https://github.com/acme/site.git")
+	gitRun(t, work, "remote", "set-url", "--push", "origin", remote)
+	gitRun(t, work, "commit", "-q", "--allow-empty", "-m", "a")
+	return work
+}
+
+func hasLog(logs []store.Log, status store.Status, text string) bool {
+	return slices.ContainsFunc(logs, func(l store.Log) bool { return l.Status == status && l.Text == text })
+}
+
+// markDone 模拟 Claude 运行 task add --status done --commit <sha>
+func markDone(t *testing.T, e *env, root, sha string) (int64, string) {
+	t.Helper()
+	done := store.Done
+	p := store.Patch{Title: ptrS("改编辑页"), Status: &done, Commits: []string{sha}}
+	msg := e.holdDone(root, p.Commits, &p)
+	id, err := e.st.AddTask(root, "s1", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, msg
+}
+
+func TestAutoDoneWithoutCloudflare(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	sha := gitRun(t, root, "rev-parse", "HEAD")
+	// 任务记在三小时前，推送在两小时前：完成时间要取推送时间，不取 advance 发现的时间
+	e.st.Now = func() time.Time { return time.Now().Add(-3 * time.Hour) }
+	id, msg := markDone(t, e, root, sha)
+	e.st.Now = time.Now
+	task, _ := e.st.Task(id)
+	if task.Status != store.Doing || !task.AutoDone || task.Stage != store.Push || task.WaitNote != "" || task.StartedAt == 0 ||
+		!strings.Contains(msg, "not pushed") {
+		t.Fatalf("没推送时应记成进行中·待推送: %+v %q", task, msg)
+	}
+	col := &activity.Collector{}
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push {
+		t.Fatalf("还没推送不该完成: %+v", task)
+	}
+	pushedAt := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("%d +0000", pushedAt.Unix()))
+	gitRun(t, root, "push", "-q", "origin", "main")
+	advance(e.st, col)
+	task, _ = e.st.Task(id)
+	if task.Status != store.Done || task.AutoDone || task.Stage != store.Dev || task.WaitNote != "" || task.DoneAt != pushedAt.Unix() {
+		t.Fatalf("推送后没连 Cloudflare 的项目应自动完成，完成时间取推送时间 %d: %+v", pushedAt.Unix(), task)
+	}
+	if logs, _ := e.st.Logs(id); !hasLog(logs, store.Done, "已推送") {
+		t.Fatalf("完成记录: %+v", logs)
+	}
+
+	// 已经推送、没连 Cloudflare 的，标完成就直接完成
+	id2, msg := markDone(t, e, root, sha)
+	if task, _ := e.st.Task(id2); task.Status != store.Done || msg != "" {
+		t.Fatalf("已上线的直接完成: %+v %q", task, msg)
+	}
+
+	// 没挂提交的照原样完成
+	done := store.Done
+	p := store.Patch{Title: ptrS("改配置"), Status: &done}
+	if msg := e.holdDone(root, nil, &p); msg != "" || *p.Status != store.Done {
+		t.Fatalf("没有提交不处理: %q", msg)
+	}
+}
+
+func TestAutoDoneWithCloudflare(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	sha := gitRun(t, root, "rev-parse", "HEAD")
+	gitRun(t, root, "push", "-q", "origin", "main")
+
+	var builds []map[string]any
+	// 假的 cf：标准输出只有结果的 JSON
+	cf := &activity.Cloudflare{Run: func(_ context.Context, args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(cmd, "workers list "):
+			return json.Marshal([]map[string]any{{"id": "tag1", "name": "site"}})
+		case cmd == "builds workers get tag1":
+			return json.Marshal(map[string]any{"git_repository": map[string]any{"provider_type": "github", "provider_account_name": "acme", "repo_name": "site"}})
+		case strings.HasPrefix(cmd, "builds list --worker tag1 "):
+			return json.Marshal(builds)
+		}
+		return nil, fmt.Errorf("没想到的 cf 命令: %s", cmd)
+	}}
+	col := &activity.Collector{CF: cf}
+	refresh := func() {
+		col.Refresh(context.Background(), []string{root}, time.Now().Add(-time.Hour))
+		if err := saveWorkers(e.dataDir, col.Workers()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh()
+
+	id, msg := markDone(t, e, root, sha)
+	task, _ := e.st.Task(id)
+	if task.Status != store.Doing || task.Stage != store.Deploy || !task.AutoDone || !strings.Contains(msg, "Cloudflare") {
+		t.Fatalf("推送了但没构建，应记成进行中·待部署: %+v %q", task, msg)
+	}
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Deploy {
+		t.Fatalf("没有构建记录不该完成: %+v", task)
+	}
+
+	builds = []map[string]any{{"created_on": "2026-12-01T06:50:00Z", "build_outcome": "fail", "build_trigger_metadata": map[string]any{"commit_hash": sha}}}
+	refresh()
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Failed || !task.AutoDone {
+		t.Fatalf("构建失败应记成失败阶段: %+v", task)
+	}
+
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "b")
+	head := gitRun(t, root, "rev-parse", "HEAD")
+	gitRun(t, root, "push", "-q", "origin", "main")
+	builds = append(builds, map[string]any{"created_on": "2026-12-01T07:10:00Z", "build_outcome": "success", "build_trigger_metadata": map[string]any{"commit_hash": head}})
+	refresh()
+	advance(e.st, col)
+	task, _ = e.st.Task(id)
+	want := time.Date(2026, 12, 1, 7, 10, 0, 0, time.UTC).Unix()
+	if task.Status != store.Done || task.DoneAt != want || task.Stage != store.Dev {
+		t.Fatalf("包含这个提交的构建成功后应完成，完成时间取构建时间: %+v", task)
+	}
+	if logs, _ := e.st.Logs(id); !hasLog(logs, store.Done, "Cloudflare 构建成功") {
+		t.Fatalf("完成记录: %+v", logs)
+	}
+}
+
+func TestManualStatusStopsAutoDone(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	id, _ := markDone(t, e, root, gitRun(t, root, "rev-parse", "HEAD"))
+	doing, verify := store.Doing, store.Verify
+	if err := e.st.UpdateTask(id, "s1", store.Patch{Status: &doing, Stage: &verify}); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "push", "-q", "origin", "main")
+	advance(e.st, &activity.Collector{})
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.AutoDone || task.Stage != store.Verify {
+		t.Fatalf("人工改过状态就不再自动完成，阶段按人设的: %+v", task)
+	}
+}
+
+func TestReopenUnpushedDone(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	sha := gitRun(t, root, "rev-parse", "HEAD")
+	done := store.Done
+	// 别的会话直接标了完成，没经过 holdDone
+	id, err := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("登录提速"), Status: &done, Commits: []string{sha}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("很久以前的"), Status: &done, Commits: []string{sha},
+		At: time.Now().Add(-40 * 24 * time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	col := &activity.Collector{}
+	advance(e.st, col)
+	task, _ := e.st.Task(id)
+	if task.Status != store.Doing || !task.AutoDone || task.Stage != store.Push || task.DoneAt != 0 {
+		t.Fatalf("提交没推送的已完成任务应改回进行中·待推送: %+v", task)
+	}
+	if logs, _ := e.st.Logs(id); !hasLog(logs, store.Doing, "有提交还没推送") {
+		t.Fatalf("改回进行中的记录: %+v", logs)
+	}
+	if task, _ := e.st.Task(old); task.Status != store.Done {
+		t.Fatalf("30 天前完成的不动: %+v", task)
+	}
+	gitRun(t, root, "push", "-q", "origin", "main")
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Done {
+		t.Fatalf("推送后应自动完成: %+v", task)
+	}
+}
+
+func TestAutoDoneWithoutRemote(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q")
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "a")
+	sha := gitRun(t, root, "rev-parse", "HEAD")
+	if id, msg := markDone(t, e, root, sha); msg != "" {
+		t.Fatalf("没有远程仓库的照原样完成: #%d %q", id, msg)
+	}
+	doing, push, auto := store.Doing, store.Push, true
+	id, err := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("x"), Status: &doing, Stage: &push, AutoDone: &auto, Commits: []string{sha}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance(e.st, &activity.Collector{})
+	if task, _ := e.st.Task(id); task.Status != store.Done || task.Stage != store.Dev {
+		t.Fatalf("判断不了的待推送任务按完成处理: %+v", task)
+	}
+	if logs, _ := e.st.Logs(id); !strings.HasPrefix(logs[0].Text, "判断不了提交有没有推送：") {
+		t.Fatalf("完成记录应写明判断不了: %+v", logs)
+	}
+}

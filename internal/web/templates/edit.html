@@ -1,0 +1,34 @@
+{{define "body"}}{{$l := .L}}{{with .Body}}
+<div class="mx-auto max-w-3xl">
+<nav class="mb-2 flex min-w-0 items-center gap-1 {{c "muted"}}"><a class="hover:text-zinc-950 dark:hover:text-white" href="{{$l.Base}}/">{{$l.T "board"}}</a>{{template "icon-chevron" (c "iconMuted")}}<span>{{.Project}}</span>{{template "icon-chevron" (c "iconMuted")}}<a class="truncate hover:text-zinc-950 dark:hover:text-white" href="{{$l.Base}}/task/{{.ID}}">{{.Task}}</a></nav>
+<h1 class="text-2xl/8 font-semibold">{{$l.T "edit_page"}}</h1>
+<p class="mt-1 {{c "muted"}}">{{$l.T "edit_intro"}}</p>
+{{- with .Error}}<p class="mt-4 {{c "noteErr"}}" role="alert">{{$l.T "edit_failed"}}{{.}}</p>{{end}}
+<form class="group/form mt-6 flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/task/{{.ID}}/edit">
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "edit_f_title"}}</span><input class="{{c "field"}} h-9" type="text" name="title" value="{{.Title}}" required maxlength="200"></label>
+<div class="grid gap-5 sm:grid-cols-2">
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "edit_f_status"}}</span><select class="{{c "field"}} h-9" name="status">{{range .Statuses}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "edit_f_progress"}}</span><span class="flex items-center gap-2"><input class="{{c "field"}} h-9 w-24 tabular-nums" type="number" name="progress" min="0" max="100" value="{{.Progress}}">%</span></label>
+</div>
+<div class="hidden items-start gap-4 group-has-[option[value=doing]:checked]/form:grid sm:grid-cols-[auto_minmax(0,1fr)]">
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "edit_f_stage"}}</span><select class="{{c "field"}} h-9" name="stage">{{range .Stages}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "edit_f_wait"}}</span><input class="{{c "field"}} h-9" type="text" name="wait" value="{{.WaitNote}}" maxlength="200"><span class="{{c "small"}} {{c "muted"}}">{{$l.T "edit_f_wait_hint"}}</span></label>
+</div>
+<div class="flex flex-col gap-1.5" data-sources data-remove-label="{{$l.T "edit_source_remove"}}"><label class="font-medium" for="source-entry">{{$l.T "f_source"}} <span class="font-normal {{c "muted"}}">{{$l.T "optional"}}</span></label>
+<div class="{{c "field"}} flex min-h-9 flex-wrap items-center gap-1.5 py-1 focus-within:ring-2 focus-within:ring-blue-600" data-chips>{{range .Sources}}{{template "source-chip" dict "L" $l "Name" .}}{{end}}<input class="h-7 min-w-32 flex-1 bg-transparent outline-hidden placeholder:text-zinc-500 dark:placeholder:text-zinc-400" id="source-entry" type="text" name="source" list="source-names" maxlength="50" placeholder="{{$l.T "edit_source_placeholder"}}" data-entry></div>
+<template data-chip-tpl>{{template "source-chip" dict "L" $l "Name" ""}}</template>
+<datalist id="source-names">{{range .Known}}<option value="{{.Value}}">{{end}}</datalist>
+{{- with .Quick}}<div class="flex flex-wrap items-center gap-1.5"><span class="{{c "small"}} {{c "muted"}}">{{$l.T "edit_source_known"}}</span>{{range .}}<button class="{{c "tag"}} {{c "tagPlain"}} cursor-pointer hover:bg-zinc-600/20 dark:hover:bg-white/10" type="button" data-add="{{.Value}}"{{if .Selected}} hidden{{end}}>{{.Value}}</button>{{end}}</div>{{end}}
+<span class="{{c "small"}} {{c "muted"}}">{{$l.T "edit_source_hint"}}</span></div>
+<div class="grid gap-5 sm:grid-cols-2">
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "edit_f_start"}}</span><input class="{{c "field"}} h-9" type="date" name="start" value="{{.Start}}"></label>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "edit_f_due"}}</span><input class="{{c "field"}} h-9" type="date" name="due" value="{{.Due}}"></label>
+</div>
+<label class="flex items-start gap-3"><input class="mt-1 size-4" type="checkbox" name="private"{{if .Private}} checked{{end}}><span><span class="font-medium">{{$l.T "edit_f_private"}}</span><span class="block {{c "muted"}}">{{$l.T "edit_f_private_hint"}}</span></span></label>
+<label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "edit_f_note"}} <span class="font-normal {{c "muted"}}">{{$l.T "optional"}}</span></span><textarea class="{{c "field"}} min-h-20 py-2" name="note" maxlength="1000">{{.Note}}</textarea><span class="{{c "small"}} {{c "muted"}}">{{$l.T "edit_note_hint"}}</span></label>
+<div class="{{c "actions"}}"><a class="rounded-md px-3 py-2 font-medium text-zinc-600 hover:bg-zinc-950/5 dark:text-zinc-300 dark:hover:bg-white/10" href="{{$l.Base}}/task/{{.ID}}">{{$l.T "edit_cancel"}}</a><button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "edit_save"}}</button></div>
+</form>
+</div>
+{{end}}{{end}}
+
+{{define "source-chip"}}<span class="{{c "tag"}} {{c "tagPlain"}} gap-0.5 pr-0.5" data-chip><input type="hidden" name="source" value="{{.Name}}"><span data-name>{{.Name}}</span><button class="flex size-4 cursor-pointer items-center justify-center rounded-sm hover:bg-zinc-950/10 hover:text-zinc-950 dark:hover:bg-white/10 dark:hover:text-white" type="button" aria-label="{{.L.T "edit_source_remove" "name" .Name}}" data-remove>{{template "icon-x"}}</button></span>{{end}}

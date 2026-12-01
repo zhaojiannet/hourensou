@@ -1,0 +1,18 @@
+{{define "body"}}{{$l := .L}}{{with .Body}}
+{{template "heading" dict "L" $l "Today" .Today "Updated" $.Updated "Pulse" $.Pulse "Cur" "status"}}
+{{if .Empty}}<p class="{{c "panel"}} p-6 {{c "muted"}}">{{$l.T "empty_board"}}</p>{{else}}
+<div class="grid items-start gap-6 sm:grid-cols-2 lg:grid-cols-3">
+{{- range .Cols}}
+{{$col := .}}<section class="min-w-0"><h2 class="mb-3 flex items-center gap-2 {{c "subhead"}}">{{template "dot" .Kind}}{{.Name}}<span class="font-normal {{c "muted"}} tabular-nums">{{len .Cards}}</span></h2>
+<div class="flex flex-col gap-3" id="col-{{.Kind}}">{{$step := .Step}}{{range $i, $card := .Cards}}{{if lt $i $step}}{{template "card" dict "L" $l "C" $card}}{{else}}<div hidden>{{template "card" dict "L" $l "C" $card}}</div>{{end}}{{else}}<p class="{{c "muted"}}">{{$l.T "empty_col"}}</p>{{end}}</div>
+{{- with .More}}{{template "more" dict "L" $l "ID" (printf "col-%s" $col.Kind) "Step" $col.Step "N" . "Class" "mt-2 rounded-lg py-2"}}{{end}}</section>
+{{- end}}
+</div>
+{{- if .DoneTotal}}
+<details class="group mt-10" open><summary class="flex cursor-pointer list-none items-center gap-2 rounded-md {{c "subhead"}} [&::-webkit-details-marker]:hidden">{{template "dot" "done"}}{{$l.T "done"}}<span class="font-normal {{c "muted"}} tabular-nums">{{.DoneTotal}}</span><span class="font-normal {{c "body"}} {{c "muted"}}">{{$l.T "last_days" "d" .DoneDays}}</span><span class="ml-auto flex items-center gap-0.5 font-normal {{c "body"}} {{c "muted"}} hover:text-zinc-950 dark:hover:text-white"><span class="group-open:hidden">{{$l.T "expand"}}</span><span class="hidden group-open:inline">{{$l.T "collapse"}}</span>{{template "icon-chevron" "text-zinc-400 transition-transform group-open:rotate-90 dark:text-zinc-500"}}</span></summary>
+{{/* 藏起来的行在可见行后面，divide 会给最后一条可见行也画下边线，所以改成每行画上边线 */}}
+<div class="mt-3 overflow-hidden {{c "panel"}}"><ul id="done-list">{{$step := .DoneStep}}{{range $i, $d := .Done}}<li class="relative flex items-center justify-between gap-4 border-t {{c "line"}} px-6 py-2.5 first:border-t-0"{{if ge $i $step}} hidden{{end}}>{{if .Today}}<span class="absolute top-1/2 left-2.5 size-1.5 -translate-y-1/2 rounded-full bg-blue-600 dark:bg-blue-400" data-dot title="{{$l.T "done_new"}}" hidden></span>{{end}}<a class="min-w-0 truncate {{c "title"}}" href="{{$l.Base}}/task/{{.ID}}"{{if .Today}} data-fresh="{{.ID}}"{{end}}>{{.Title}}</a><span class="flex shrink-0 items-center gap-3">{{if .Load}}{{template "load" dict "N" .Load "Title" .LoadTitle}}{{end}}<time class="{{c "muted"}} tabular-nums">{{.At}}</time></span></li>{{end}}</ul>
+{{- with .DoneMore}}{{template "more" dict "L" $l "ID" "done-list" "Step" $step "N" . "Class" (printf "border-t %s py-2.5" (c "line"))}}{{end}}</div></details>
+{{- end}}
+{{end}}
+{{end}}{{end}}
