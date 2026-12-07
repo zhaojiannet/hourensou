@@ -50,7 +50,7 @@ func markDone(t *testing.T, e *env, root, sha string) (int64, string) {
 	t.Helper()
 	done := store.Done
 	p := store.Patch{Title: ptrS("改编辑页"), Status: &done, Commits: []string{sha}}
-	msg := e.holdDone(root, p.Commits, &p)
+	msg := e.holdDone(p.CommitList(root), &p)
 	id, err := e.st.AddTask(root, "s1", p)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestAutoDoneWithoutCloudflare(t *testing.T) {
 	// 没挂提交的照原样完成
 	done := store.Done
 	p := store.Patch{Title: ptrS("改配置"), Status: &done}
-	if msg := e.holdDone(root, nil, &p); msg != "" || *p.Status != store.Done {
+	if msg := e.holdDone(nil, &p); msg != "" || *p.Status != store.Done {
 		t.Fatalf("没有提交不处理: %q", msg)
 	}
 }
@@ -210,6 +210,35 @@ func TestReopenUnpushedDone(t *testing.T) {
 	advance(e.st, col)
 	if task, _ := e.st.Task(id); task.Status != store.Done {
 		t.Fatalf("推送后应自动完成: %+v", task)
+	}
+}
+
+// 任务记在 A 项目、提交在会话改过的 B 仓库：要在 B 里查推送，A 里找不到这个提交不能当成判断不了直接完成
+func TestHoldDoneChecksCommitInItsOwnRepo(t *testing.T) {
+	e := testEnv(t)
+	project, repo := gitRepo(t), gitRepo(t)
+	gitRun(t, project, "push", "-q", "origin", "main")
+	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "b")
+	sha := gitRun(t, repo, "rev-parse", "--short", "HEAD")
+	done := store.Done
+	p := store.Patch{Title: ptrS("报表导出"), Status: &done, Commits: []string{sha}, CommitRoots: map[string]string{sha: repo}}
+	msg := e.holdDone(p.CommitList(project), &p)
+	id, err := e.st.AddTask(project, "s1", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push || !strings.Contains(msg, "not pushed") {
+		t.Fatalf("B 仓库的提交没推送，应留在进行中·待推送: %+v %q", task, msg)
+	}
+	col := &activity.Collector{}
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push {
+		t.Fatalf("还没推送不该完成: %+v", task)
+	}
+	gitRun(t, repo, "push", "-q", "origin", "main")
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Done {
+		t.Fatalf("B 仓库推送后应自动完成: %+v", task)
 	}
 }
 

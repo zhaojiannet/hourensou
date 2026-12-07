@@ -10,11 +10,11 @@ type Workload struct {
 	Lines int
 }
 
-// PendingCommit 是还没统计改动行数的提交。
+// PendingCommit 是还没统计改动行数的提交，Root 是它所在的仓库。
 type PendingCommit struct {
-	TaskID  int64
-	Project string
-	SHA     string
+	TaskID int64
+	Root   string
+	SHA    string
 }
 
 // NoLines 记在找不到提交的行上（仓库不在这台机器、提交已被改写），以后不再去找。
@@ -22,7 +22,7 @@ const NoLines = -1
 
 // PendingCommits 列出 task_commits 里 lines 还是空的提交。
 func (s *Store) PendingCommits() ([]PendingCommit, error) {
-	rows, err := s.db.Query(`SELECT c.task_id, t.project, c.sha FROM task_commits c JOIN tasks t ON t.id = c.task_id WHERE c.lines IS NULL ORDER BY c.rowid`)
+	rows, err := s.db.Query(`SELECT c.task_id, COALESCE(NULLIF(c.root, ''), t.project), c.sha FROM task_commits c JOIN tasks t ON t.id = c.task_id WHERE c.lines IS NULL ORDER BY c.rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +30,7 @@ func (s *Store) PendingCommits() ([]PendingCommit, error) {
 	var out []PendingCommit
 	for rows.Next() {
 		var p PendingCommit
-		if err := rows.Scan(&p.TaskID, &p.Project, &p.SHA); err != nil {
+		if err := rows.Scan(&p.TaskID, &p.Root, &p.SHA); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

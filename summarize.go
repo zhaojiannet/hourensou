@@ -558,8 +558,12 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 		p.Source = &o.Source
 	}
 	for _, sha := range o.Commits {
-		if slices.ContainsFunc(commits, func(cm commit) bool { return cm.Short == sha }) {
+		if i := slices.IndexFunc(commits, func(cm commit) bool { return cm.Short == sha }); i >= 0 {
 			p.Commits = append(p.Commits, sha)
+			if p.CommitRoots == nil {
+				p.CommitRoots = map[string]string{}
+			}
+			p.CommitRoots[sha] = commits[i].Root
 		}
 	}
 	if o.Status != "" && (cur == nil || !cur.AutoDone) {
@@ -608,7 +612,7 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 		if p.Status == nil {
 			p.Status = &status
 		}
-		s.e.holdDone(root, p.Commits, &p)
+		s.e.holdDone(p.CommitList(root), &p)
 		id, err := s.e.st.AddTask(root, session, p)
 		if err != nil {
 			return err

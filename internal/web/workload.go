@@ -16,7 +16,7 @@ func (s *Server) CountLines() error {
 }
 
 // countCommitLines 给还没统计的提交算改动行数，结果存进库里，每个提交只算一次。
-// 库里只记了提交号没记仓库，先在任务所在项目里找，找不到再试其他项目（提交可能在会话改过的别的仓库里）。
+// 先在提交记下的仓库里找；root 列为空的记录按任务所在项目算，提交可能其实在会话改过的别的仓库里，找不到再试其他项目。
 func (s *Server) countCommitLines(tasks []store.Task) error {
 	pend, err := s.st.PendingCommits()
 	if err != nil || len(pend) == 0 {
@@ -30,7 +30,7 @@ func (s *Server) countCommitLines(tasks []store.Task) error {
 	}
 	for _, p := range pend {
 		n := store.NoLines
-		for _, r := range append([]string{p.Project}, roots...) {
+		for _, r := range append([]string{p.Root}, roots...) {
 			if lines, err := s.commitLines(r, p.SHA); err == nil {
 				n = lines
 				break

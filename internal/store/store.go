@@ -215,6 +215,8 @@ CREATE TABLE task_loads (
   level INTEGER NOT NULL,
   done_at INTEGER NOT NULL
 );
+`, `
+ALTER TABLE task_commits ADD COLUMN root TEXT NOT NULL DEFAULT '';
 `}
 
 func (s *Store) migrate() error {

@@ -153,7 +153,7 @@ func cmdTask(args []string) error {
 			return err
 		}
 		p.By = store.ByManual
-		held := e.holdDone(project, p.Commits, &p)
+		held := e.holdDone(p.CommitList(project), &p)
 		id, err := e.st.AddTask(project, session, p)
 		if err != nil {
 			return err

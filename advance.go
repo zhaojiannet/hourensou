@@ -31,19 +31,31 @@ func loadWorkers(dataDir string) map[string]string {
 	return m
 }
 
-// unpushedOf 返回还没推送的提交。判断不了（没有远程仓库、提交已被改写掉）时返回错误，调用方都按已上线处理，不让任务一直卡在等待
-func unpushedOf(root string, commits []string) ([]string, error) {
+// unpushedOf 返回还没推送的提交，每个提交在它自己的仓库里查。判断不了（没有远程仓库、提交已被改写掉）时返回错误，调用方都按已上线处理，不让任务一直卡在等待
+func unpushedOf(commits []store.CommitRef) ([]string, error) {
 	var out []string
 	for _, c := range commits {
-		ok, err := activity.Pushed(root, c)
+		ok, err := activity.Pushed(c.Root, c.SHA)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			out = append(out, c)
+			out = append(out, c.SHA)
 		}
 	}
 	return out, nil
+}
+
+// byRoot 把提交按所在仓库分组，仓库按第一次出现的顺序排。
+func byRoot(commits []store.CommitRef) (roots []string, shas map[string][]string) {
+	shas = map[string][]string{}
+	for _, c := range commits {
+		if _, ok := shas[c.Root]; !ok {
+			roots = append(roots, c.Root)
+		}
+		shas[c.Root] = append(shas[c.Root], c.SHA)
+	}
+	return roots, shas
 }
 
 // holdUpdate 是改现有任务时的 holdDone：任务已经记下的提交加上这次的一起看
@@ -51,27 +63,31 @@ func (e *env) holdUpdate(t store.Task, p *store.Patch) (string, error) {
 	if p.Status == nil || *p.Status != store.Done {
 		return "", nil
 	}
-	old, err := e.st.Commits(t.ID)
+	old, err := e.st.CommitRefs(t.ID)
 	if err != nil {
 		return "", err
 	}
-	return e.holdDone(t.Project, append(old, p.Commits...), p), nil
+	return e.holdDone(append(old, p.CommitList(t.Project)...), p), nil
 }
 
 // holdDone 在要标成完成时检查提交上线没有：没推送、或连着 Cloudflare 构建的项目，留在进行中并交给页面服务自动完成。
 // 返回要告诉 Claude 的话；判断不了（没有提交、不是 git 仓库）时照原样标完成。
-func (e *env) holdDone(root string, commits []string, p *store.Patch) string {
+func (e *env) holdDone(commits []store.CommitRef, p *store.Patch) string {
 	if p.Status == nil || *p.Status != store.Done || len(commits) == 0 {
 		return ""
 	}
-	unpushed, err := unpushedOf(root, commits)
+	unpushed, err := unpushedOf(commits)
 	if err != nil {
 		return ""
 	}
 	stage := store.Push
 	if len(unpushed) == 0 {
-		repo, err := activity.GitHubRepo(root)
-		if err != nil || loadWorkers(e.dataDir)[repo] == "" {
+		workers := loadWorkers(e.dataDir)
+		roots, _ := byRoot(commits)
+		if !slices.ContainsFunc(roots, func(r string) bool {
+			repo, err := activity.GitHubRepo(r)
+			return err == nil && workers[repo] != ""
+		}) {
 			return ""
 		}
 		stage = store.Deploy
@@ -112,11 +128,11 @@ func reopenUnpushed(st *store.Store) {
 		if t.Status != store.Done || t.DoneAt < since {
 			continue
 		}
-		commits, err := st.Commits(t.ID)
+		commits, err := st.CommitRefs(t.ID)
 		if err != nil || len(commits) == 0 {
 			continue
 		}
-		if un, err := unpushedOf(t.Project, commits); err != nil || len(un) == 0 {
+		if un, err := unpushedOf(commits); err != nil || len(un) == 0 {
 			continue
 		}
 		doing, stage, auto := store.Doing, store.Push, true
@@ -128,49 +144,74 @@ func reopenUnpushed(st *store.Store) {
 }
 
 func advanceTask(st *store.Store, col *activity.Collector, t store.Task) error {
-	commits, err := st.Commits(t.ID)
+	commits, err := st.CommitRefs(t.ID)
 	if err != nil || len(commits) == 0 {
 		return err
 	}
-	un, err := unpushedOf(t.Project, commits)
+	un, err := unpushedOf(commits)
 	if err != nil {
 		return finish(st, t, 0, "判断不了提交有没有推送："+err.Error())
 	}
 	if len(un) > 0 {
 		return setStage(st, t, store.Push)
 	}
-	repo, _ := activity.GitHubRepo(t.Project)
+	// 提交可能分在几个仓库，每个仓库各自上线，都上线了才完成，完成时间取最晚上线的那个
+	roots, shas := byRoot(commits)
+	var last int64
+	built, waiting := false, store.Stage("")
+	for _, root := range roots {
+		at, stage, b := liveAt(col, root, shas[root])
+		switch {
+		case stage == store.Failed:
+			waiting = store.Failed
+		case stage != "" && waiting == "":
+			waiting = stage
+		}
+		last, built = max(last, at), built || b
+	}
+	if waiting != "" {
+		return setStage(st, t, waiting)
+	}
+	if built {
+		return finish(st, t, last, "Cloudflare 构建成功")
+	}
+	return finish(st, t, last, "已推送")
+}
+
+// liveAt 看一个仓库里已经推送的这些提交上线没有。上线了返回上线时间（不知道时为 0）、是否经过 Cloudflare 构建；
+// 还没上线返回要停在的阶段。
+func liveAt(col *activity.Collector, root string, shas []string) (int64, store.Stage, bool) {
+	repo, _ := activity.GitHubRepo(root)
 	if repo == "" || col.Worker(repo) == "" {
 		// 页面服务没开着的时候推送的，完成时间按推送时间算，不按发现的时间
-		var at int64
-		if pt := activity.PushedAt(t.Project, commits); !pt.IsZero() {
-			at = pt.Unix()
+		if pt := activity.PushedAt(root, shas); !pt.IsZero() {
+			return pt.Unix(), "", false
 		}
-		return finish(st, t, at, "已推送")
+		return 0, "", false
 	}
-	p, ok := col.Get(t.Project)
+	p, ok := col.Get(root)
 	if !ok || !p.BuildsOK {
-		return setStage(st, t, store.Deploy)
+		return 0, store.Deploy, false
 	}
 	builds := slices.Clone(p.Builds)
 	slices.SortFunc(builds, func(a, b activity.Build) int { return a.At.Compare(b.At) })
-	// 从早到晚找第一个包含全部提交的构建：成功就完成；失败的要等后面有成功的
+	// 从早到晚找第一个包含全部提交的构建：成功就算上线；失败的要等后面有成功的
 	failed := false
 	for _, b := range builds {
-		if b.Commit == "" || !containsAll(t.Project, commits, b.Commit) {
+		if b.Commit == "" || !containsAll(root, shas, b.Commit) {
 			continue
 		}
 		switch b.Outcome {
 		case activity.BuildSuccess:
-			return finish(st, t, b.At.Unix(), "Cloudflare 构建成功")
+			return b.At.Unix(), "", true
 		case activity.BuildFail:
 			failed = true
 		}
 	}
 	if failed {
-		return setStage(st, t, store.Failed)
+		return 0, store.Failed, false
 	}
-	return setStage(st, t, store.Deploy)
+	return 0, store.Deploy, false
 }
 
 func containsAll(root string, commits []string, build string) bool {

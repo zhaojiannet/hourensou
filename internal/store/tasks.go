@@ -122,7 +122,9 @@ type Patch struct {
 	Private   *bool
 	Reason    *string
 	Commits   []string
-	Log       string
+	// CommitRoots 按提交号记提交所在的仓库，没记的按任务所在项目算。会话可能把任务记在一个项目、提交在另一个仓库
+	CommitRoots map[string]string
+	Log         string
 	// On 是这次变化实际发生的日期（YYYY-MM-DD），补录前几天的事时用；空表示现在
 	On string
 	// At 是这次变化发生的确切时间（Unix 秒），程序按构建时间自动完成时用，优先于 On
@@ -386,7 +388,11 @@ started_at = ?, done_at = ?, last_session = ?, updated_at = ?, auto_done = ?, up
 		if c = strings.TrimSpace(c); c == "" {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO task_commits (task_id, sha) VALUES (?, ?)`, t.ID, c); err != nil {
+		root := p.CommitRoots[c]
+		if root == "" {
+			root = t.Project
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO task_commits (task_id, sha, root) VALUES (?, ?, ?)`, t.ID, c, root); err != nil {
 			return err
 		}
 	}
@@ -470,6 +476,47 @@ func (s *Store) AutoTasks() ([]Task, error) {
 func (s *Store) SessionTasks(session string) ([]Task, error) {
 	return s.tasks(`SELECT `+taskCols+` FROM tasks WHERE id IN (SELECT task_id FROM task_sessions WHERE session = ?)
 AND status NOT IN ('done', 'cancelled') AND auto_done = 0 ORDER BY id`, session)
+}
+
+// CommitRef 是任务挂的一个提交和它所在的仓库。
+type CommitRef struct {
+	SHA  string
+	Root string
+}
+
+// CommitList 是这次要挂的提交，没记仓库的按 project 算。
+func (p Patch) CommitList(project string) []CommitRef {
+	out := make([]CommitRef, 0, len(p.Commits))
+	for _, c := range p.Commits {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		root := p.CommitRoots[c]
+		if root == "" {
+			root = project
+		}
+		out = append(out, CommitRef{SHA: c, Root: root})
+	}
+	return out
+}
+
+// CommitRefs 返回任务挂的提交和各自所在的仓库，没记仓库的按任务所在项目算。
+func (s *Store) CommitRefs(taskID int64) ([]CommitRef, error) {
+	rows, err := s.db.Query(`SELECT c.sha, COALESCE(NULLIF(c.root, ''), t.project) FROM task_commits c JOIN tasks t ON t.id = c.task_id
+WHERE c.task_id = ? ORDER BY c.rowid`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CommitRef
+	for rows.Next() {
+		var c CommitRef
+		if err := rows.Scan(&c.SHA, &c.Root); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Commits(taskID int64) ([]string, error) {
@@ -716,7 +763,7 @@ func (s *Store) MergeTask(from, into int64) error {
 	for _, q := range []string{
 		`UPDATE task_logs SET task_id = :into, status = '', due = '' WHERE task_id = :from`,
 		`DELETE FROM task_logs WHERE task_id = :into AND status = '' AND due = '' AND text = ''`,
-		`INSERT OR IGNORE INTO task_commits (task_id, sha, lines) SELECT :into, sha, lines FROM task_commits WHERE task_id = :from`,
+		`INSERT OR IGNORE INTO task_commits (task_id, sha, lines, root) SELECT :into, sha, lines, root FROM task_commits WHERE task_id = :from`,
 		`INSERT OR IGNORE INTO task_sessions (task_id, session) SELECT :into, session FROM task_sessions WHERE task_id = :from`,
 		// 同一种检查两边都有时留新的那次
 		`INSERT INTO task_checks (task_id, kind, result, at, note) SELECT :into, kind, result, at, note FROM task_checks WHERE task_id = :from
