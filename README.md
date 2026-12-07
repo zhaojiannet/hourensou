@@ -73,7 +73,7 @@ Hide a whole project, and it is neither recorded nor sent to a model. You can al
 | Claude Code session dashboard | Yes | Shows the sessions | Mostly for yourself | Mostly no |
 | **hourensou** | **Yes** | **Yes** | **Yes** | **Yes** |
 
-**Not a good fit** if you need to assign work to several people, track hours, send reports automatically, or open the page to people outside your network. Each person runs their own page, and others can see it while that computer is on. For anyone outside the network, copy the weekly report and send it as text.
+**Not a good fit** if you need to assign work to several people, track hours, write daily reports, send reports automatically, or open the page to people outside your network. Each person runs their own page, and others can see it while that computer is on. For anyone outside the network, copy the weekly report and send it as text.
 
 ## Install
 

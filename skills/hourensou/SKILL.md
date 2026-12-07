@@ -21,7 +21,7 @@ description: 处理页面上的反馈（看进度页的人问进度、补充要�
 | 状态 | 什么时候用 | 需要同时给的参数 |
 |---|---|---|
 | planned | 定了要做，还没排日子 | |
-| scheduled | 定了哪天开始 | `--start YYYY-MM-DD` |
+| scheduled | 定了哪天开始；「明天」「周末有空再做」也算，换算成日期 | `--start YYYY-MM-DD` |
 | doing | 已经开始、还没做完 | `--stage`：`dev` 开发中、`verify` 代码改完待验证、`commit` 验证过待提交 |
 | done | 改代码的事提交了；不用改代码的事做完了 | 改代码的加 `--commit <提交号>` |
 | cancelled | 不做了 | `--reason "原因"` |
