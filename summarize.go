@@ -302,30 +302,44 @@ func gitCommits(root string, since time.Time, limit int) []commit {
 }
 
 type taskView struct {
-	ID          int64    `json:"id"`
-	Title       string   `json:"title"`
-	Status      string   `json:"status"`
-	Stage       string   `json:"stage,omitempty"`
-	Progress    int      `json:"progress"`
-	WaitNote    string   `json:"wait_note,omitempty"`
-	WaitTask    int64    `json:"wait_task,omitempty"`
-	Start       string   `json:"start,omitempty"`
-	Due         string   `json:"due,omitempty"`
-	Updated     string   `json:"updated"`
-	Logs        []string `json:"logs,omitempty"`
-	ThisSession bool     `json:"this_session,omitempty"`
-	Auto        bool     `json:"auto_done,omitempty"`
+	ID          int64       `json:"id"`
+	Title       string      `json:"title"`
+	Status      string      `json:"status"`
+	Stage       string      `json:"stage,omitempty"`
+	Progress    int         `json:"progress"`
+	WaitNote    string      `json:"wait_note,omitempty"`
+	WaitTask    int64       `json:"wait_task,omitempty"`
+	Start       string      `json:"start,omitempty"`
+	Due         string      `json:"due,omitempty"`
+	Updated     string      `json:"updated"`
+	Logs        []string    `json:"logs,omitempty"`
+	ThisSession bool        `json:"this_session,omitempty"`
+	Auto        bool        `json:"auto_done,omitempty"`
+	Checks      []checkView `json:"checks,omitempty"`
+}
+
+type checkView struct {
+	Kind   string `json:"kind"`
+	Result string `json:"result"`
+	Note   string `json:"note,omitempty"`
 }
 
 var weekdays = [...]string{"日", "一", "二", "三", "四", "五", "六"}
 
 // taskViews 把任务排成给模型看的 JSON，每条带最近 logs 条有内容的记录。
 func (s *summarizer) taskViews(tasks []store.Task, session string, logs int) (string, error) {
+	checks, err := s.e.st.Checks()
+	if err != nil {
+		return "", err
+	}
 	views := make([]taskView, 0, len(tasks))
 	for _, t := range tasks {
 		v := taskView{ID: t.ID, Title: t.Title, Status: string(t.Status), Stage: string(t.Stage), Progress: t.Progress, WaitNote: t.WaitNote,
 			WaitTask: t.WaitTask, Start: t.PlanStart, Due: t.Due, ThisSession: session != "" && t.LastSession == session,
 			Auto: t.AutoDone, Updated: time.Unix(t.UpdatedAt, 0).Local().Format(transcript.Stamp)}
+		for _, c := range checks[t.ID] {
+			v.Checks = append(v.Checks, checkView{Kind: c.Kind, Result: c.Result, Note: c.Note})
+		}
 		all, err := s.e.st.Logs(t.ID)
 		if err != nil {
 			return "", err
@@ -424,7 +438,7 @@ const statusRules = `状态：
 - done：做完了。要改代码的事提交了就是 done，同时把这件事的提交号填进 commits（只能用给你的提交列表里的提交号）；推送、部署由程序核对，没上线的程序会留在进行中。不用改代码的事（排查、调研、回答清楚了）做完就是 done；但排查、调研只是为后面定方案、改代码做准备的，只算这件事的一步，不标 done
 - cancelled：用户明确说不做了，同时给 cancel_reason
 受阻：doing 的任务自己推进不了、在等别的任务、别人操作或外部回复时，给 wait_note（一句短话说在等什么）或 wait_task（在等的任务号）；卡住的事解决了给 unblock。等用户自己确认、验证、提交不算受阻，用 stage 表示。
-检查：对话里给这件事跑了代码审查（比如 /code-review）或 e2e 测试时给 checks，每种一条：kind 是 review 或 e2e；result 是 pass（通过，或发现的问题已经修完）或 fail（还有没修的问题、测试没过），fail 时 note 用一句话说没过在哪。没跑就不给，不是每件事都要审查、跑 e2e。
+检查：对话里给这件事跑了代码审查（比如 /code-review）或 e2e 测试时给 checks，每种一条：kind 是 review 或 e2e；result 是 pass（通过，或发现的问题都已处理）或 fail（还有没处理的问题、测试没过），fail 时 note 用一句话说没过在哪。任务已有的 checks 里是 fail，对话里把那些问题修完了，或讲清理由决定不改，也给这种检查 pass，note 写怎么处理的，比如「2 处已修、2 处说明理由不改」。没跑审查、也没处理没过的问题就不给，不是每件事都要审查、跑 e2e。
 收尾：Claude 汇报做完了、用户说「完成了」「好了」「ok」「可以了」「结束」这类话时，对话里做的、已经办成的任务标成 done；受阻在等的事对话里已经办成了，给 unblock 并按实际改状态。不要等用户逐条点名。
 auto_done 为 true 的任务在等推送和部署，不要改它的状态和阶段。现有任务的状态跟对话对不上时，按上面的说明改正。
 `

@@ -481,3 +481,17 @@ func TestCloseDeadSession(t *testing.T) {
 		t.Errorf("直接关窗口的会话也收尾: %+v", tk)
 	}
 }
+
+func TestTaskViewsCarryChecks(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	doing := store.Doing
+	id, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("拖动排序"), Status: &doing})
+	e.st.SetCheck(store.Check{TaskID: id, Kind: store.CheckReview, Result: store.CheckFail, Note: "拖到最后一格会弹回"})
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "两处问题都修好了")
+	s.tick(context.Background())
+	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], `"result": "fail"`) || !strings.Contains((*prompts)[0], "拖到最后一格会弹回") {
+		t.Fatalf("整理时应让模型看到任务已有的检查结果: %v", *prompts)
+	}
+}
