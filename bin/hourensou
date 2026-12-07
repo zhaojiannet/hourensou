@@ -1,0 +1,51 @@
+#!/bin/sh
+# 插件的 bin/ 会进 Bash 工具的 PATH，hooks/hooks.json 也调这个文件，所以启动脚本占用 hourensou 这个名字，程序放在 libexec/。
+# 程序不进 git：本地构建时 scripts/build.sh 放到 libexec/；从 GitHub 安装的插件第一次运行时按 plugin.json 的版本号
+# 从 Release 下载对应平台的程序。每个版本在插件缓存里有自己的目录，程序跟着版本目录走，升级后重新下载。
+# 标准输出要留给程序：钩子的输出会被 Claude Code 读取，这里的提示只写标准错误。
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+exe=$root/libexec/hourensou
+
+if [ ! -x "$exe" ]; then
+	repo=zhaojiannet/hourensou
+	version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$root/.claude-plugin/plugin.json" | head -n 1)
+	case $(uname -s) in
+	Darwin) os=darwin ;;
+	Linux) os=linux ;;
+	*) echo "hourensou: unsupported OS $(uname -s)" >&2; exit 1 ;;
+	esac
+	case $(uname -m) in
+	arm64 | aarch64) arch=arm64 ;;
+	x86_64 | amd64) arch=amd64 ;;
+	*) echo "hourensou: unsupported CPU $(uname -m)" >&2; exit 1 ;;
+	esac
+	asset=hourensou-$os-$arch.gz
+	url=https://github.com/$repo/releases/download/v$version
+
+	mkdir -p "$root/libexec"
+	# 同时开的几个钩子可能一起下载，各用各的临时目录，最后改名放到位，谁先到都一样
+	tmp=$(mktemp -d "$root/libexec/.download.XXXXXX")
+	trap 'rm -rf "$tmp"' EXIT
+	echo "hourensou: downloading v$version for $os/$arch" >&2
+	curl -fsSL --retry 3 -o "$tmp/$asset" "$url/$asset"
+	curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$url/SHA256SUMS"
+	want=$(awk -v f="$asset" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
+	if command -v sha256sum >/dev/null 2>&1; then
+		got=$(sha256sum "$tmp/$asset" | awk '{ print $1 }')
+	else
+		got=$(shasum -a 256 "$tmp/$asset" | awk '{ print $1 }')
+	fi
+	if [ -z "$want" ] || [ "$want" != "$got" ]; then
+		echo "hourensou: checksum mismatch for $asset" >&2
+		exit 1
+	fi
+	gunzip -c "$tmp/$asset" >"$tmp/hourensou"
+	chmod +x "$tmp/hourensou"
+	mv -f "$tmp/hourensou" "$exe"
+	rm -rf "$tmp"
+	trap - EXIT
+fi
+
+exec "$exe" "$@"

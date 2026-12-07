@@ -1,5 +1,6 @@
 .cache/
-bin/
+libexec/
+bin/.data-dir
 preview/style.css
 .impeccable/hook.cache.json
 internal/web/assets/style.css

@@ -1,5 +1,5 @@
 #!/bin/sh
-# 在容器里生成页面 CSS、编译 macOS arm64 的 bin/hourensou。本机不装 Go
+# 本机不装 Go，在容器里编译。程序放在 libexec/hourensou，bin/hourensou 找到它就不去 Release 下载
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -10,5 +10,5 @@ BUILD=$(date -u +%Y%m%d%H%M%S)
 docker run --rm -v "$PWD":/src -w /src \
   -v hourensou-gomod:/go/pkg/mod -v hourensou-gocache:/root/.cache/go-build \
   -e CGO_ENABLED=0 -e GOOS=darwin -e GOARCH=arm64 "$GO_IMAGE" \
-  go build -trimpath -ldflags "-s -w -X main.build=$BUILD" -o bin/hourensou .
-echo "built bin/hourensou ($BUILD)"
+  go build -trimpath -ldflags "-s -w -X main.build=$BUILD" -o libexec/hourensou .
+echo "built libexec/hourensou ($BUILD)"

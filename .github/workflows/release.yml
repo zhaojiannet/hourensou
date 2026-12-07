@@ -1,0 +1,52 @@
+# bin/hourensou 按 plugin.json 的版本号拼 Release 下载地址，所以 tag 必须跟 plugin.json 的 version 一致。
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check tag matches plugin.json version
+        run: |
+          v=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' .claude-plugin/plugin.json | head -n 1)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match plugin.json version $v" >&2
+            exit 1
+          fi
+
+      # 页面 CSS 是编译时嵌进程序的，不进 git
+      - name: Build CSS
+        run: ./scripts/build-css.sh internal/web/assets/input.css internal/web/assets/style.css
+
+      - name: Test
+        run: go vet ./... && go test ./...
+
+      - name: Build
+        run: |
+          mkdir dist
+          for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            os=${target%/*}
+            arch=${target#*/}
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.build=$GITHUB_REF_NAME" -o "dist/hourensou-$os-$arch" .
+            gzip -9 "dist/hourensou-$os-$arch"
+          done
+          cd dist && sha256sum -- * > SHA256SUMS
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes

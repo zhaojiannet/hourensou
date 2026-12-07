@@ -116,7 +116,11 @@ Hourensou（報連相）是一个 Claude Code 插件：Claude 在会话里干活
 - 品牌：页面左上角是标志加「報連相」，宽屏再加灰色的「Hourensou」。标志是蓝色圆角方块里三条由短到长的白条，代表报告、联络、商量，也用作网页图标（`internal/web/assets/favicon.svg`）
 - 样式用 Tailwind v4：构建时在容器里用官方单文件程序（v4.3.5，不需要 Node）生成一个 CSS 文件，打包进 Go 程序
 - 数据存在一个 SQLite 文件里，开 WAL，驱动用纯 Go 的 `modernc.org/sqlite`，编译进程序。每年大约 1000 条任务、10 万条会话记录。表结构升级用 SQLite 自带的 `PRAGMA user_version` 记版本，程序启动时按顺序执行没执行过的语句
-- Go 1.27，模块名 `github.com/zhaojiannet/hourensou`。程序在容器里编译，只编 macOS arm64，产物放进插件的 `bin/`；`bin/` 不进 git，由构建脚本生成。编译时写入构建号
+- Go 1.27，模块名 `github.com/zhaojiannet/hourensou`。编译时写入构建号
+- 程序不进 git。`bin/hourensou` 是一个启动脚本，钩子和 Bash 工具都调它，它把参数原样交给 `libexec/hourensou`：
+  - 本地开发：`scripts/build.sh` 在容器里编译本机用的 macOS arm64 程序，放到 `libexec/`
+  - 从 GitHub 安装：`libexec/` 里没有程序时，按 `plugin.json` 的版本号从同名 Release 下载对应平台的压缩包，对照 `SHA256SUMS` 核对后解压放好。每个版本在插件缓存里有自己的目录，升级后重新下载
+  - 发布：推送 `v*` tag 时 GitHub Actions 跑测试，编译 macOS、Linux 的 arm64、amd64 四个程序挂到 Release；tag 要跟 `plugin.json` 的 version 一致。不支持 Windows
 - 页面服务：
   - SessionStart 钩子发现它没在跑，就在后台启动；发现正在跑的构建号和磁盘上程序的构建号不一样，就重启它（本地目录安装时改代码重新编译不一定改版本号，所以不比版本号）
   - 每分钟读一次 `~/.claude/settings.json`（只读；数据目录名以 `-inline` 结尾、即用 `--plugin-dir` 临时加载时不检查），`enabledPlugins` 里没有 hourensou 就退出，卸载、带 `--keep-data` 卸载、停用插件都能停。读不到文件或字段时照常运行。本地目录安装时卸载不删程序文件，所以不能靠检查程序文件在不在
@@ -126,11 +130,13 @@ Hourensou（報連相）是一个 Claude Code 插件：Claude 在会话里干活
 ```
 hourensou/
 ├── .claude-plugin/plugin.json   # 名称、版本、userConfig（只有页面密码，sensitive，可不填）
-├── .claude-plugin/marketplace.json  # 本地 marketplace，插件 source 写 "./"（实测可用）
+├── .claude-plugin/marketplace.json  # 仓库本身就是 marketplace，插件 source 写 "./"
 ├── skills/hourensou/SKILL.md    # 什么时候建任务、怎么改状态、哪些内容不能写、收到反馈怎么处理
 ├── skills/h/SKILL.md            # /h 短命令：排除或恢复项目，隐藏或恢复任务
 ├── hooks/hooks.json             # SessionStart：拉起或重启页面服务、记下进程号和会话号、提示未读反馈；Stop：记录回复，也补做页面服务和会话登记；SessionEnd：请页面服务给关掉的会话收尾
-└── bin/hourensou                # Go 程序
+├── .github/workflows/release.yml  # 推送 tag 时编译并发布 Release
+├── bin/hourensou                # 启动脚本：找到或下载这个版本的程序
+└── libexec/hourensou            # Go 程序，不进 git
 ```
 
 ### 路径和环境变量（均已实测）
@@ -138,19 +144,19 @@ hourensou/
 - `bin/` 只加进 Bash 工具的 PATH。钩子进程的 PATH 里没有它，hooks.json 里要写 `"${CLAUDE_PLUGIN_ROOT}/bin/hourensou"` 完整路径
 - 钩子进程的环境里有 `CLAUDE_PLUGIN_ROOT`、`CLAUDE_PLUGIN_DATA`、`CLAUDE_CODE_SESSION_ID`
 - Bash 工具里有 `CLAUDE_CODE_SESSION_ID`。实测 `/clear` 后后台进程里这个变量还是旧的会话号，所以不只靠它：Claude 调 `hourensou` 时，程序先按上层 claude 进程号查 SessionStart 钩子记下的会话号，查不到才用这个变量，不用 Claude 传
-- Bash 工具里没有 `CLAUDE_PLUGIN_ROOT`、`CLAUDE_PLUGIN_DATA`。SessionStart 钩子把数据目录写进程序旁边的 `bin/.data-dir`，Claude 调 `hourensou` 时从这里读
+- Bash 工具里没有 `CLAUDE_PLUGIN_ROOT`、`CLAUDE_PLUGIN_DATA`。SessionStart 钩子把数据目录写进程序旁边的 `libexec/.data-dir`，Claude 调 `hourensou` 时从这里读
 - 页面密码通过 `userConfig` 的 `sensitive` 选项存进 macOS 钥匙串（Claude Code 自己的凭据条目里的 `pluginSecrets`），不落到任何文件；钩子进程从 `CLAUDE_PLUGIN_OPTION_<KEY>` 读取，由 SessionStart 钩子启动的页面服务继承这个变量。改密码用 `claude plugin configure`
 - 端口（默认 7878，监听所有网卡）、隐藏的项目、项目显示名放在数据目录的 `config.json` 里，用 `hourensou config` 改。改端口后页面服务在一分钟内换到新端口。非密码的 userConfig 会写进 settings.json 的 `pluginConfigs`，所以不用它
-- 从本地目录安装后，会话直接运行本目录里的文件（实测 `CLAUDE_PLUGIN_ROOT` 指向本目录，不是缓存里的副本）。改代码、重新编译后，下次开会话就生效，不用改版本号、不用重装；安装前要先编译出 `bin/`
+- 从本地目录安装后，会话直接运行本目录里的文件（实测 `CLAUDE_PLUGIN_ROOT` 指向本目录，不是缓存里的副本）。改代码、重新编译后，下次开会话就生效，不用改版本号、不用重装；安装前要先编译出 `libexec/hourensou`
 
 ### 装在电脑上的东西
 
-- 插件本身：从本目录以本地 marketplace 安装。安装会往 `~/.claude/settings.json` 写两处：`extraKnownMarketplaces` 加这个 marketplace，`enabledPlugins` 加这个插件（这是 Claude Code 安装插件的标准做法，其他已装插件也是这样记的）
+- 插件本身：`claude plugin marketplace add zhaojiannet/hourensou`，再 `claude plugin install hourensou@hourensou`；开发时也可以从本目录以本地 marketplace 安装。安装会往 `~/.claude/settings.json` 写两处：`extraKnownMarketplaces` 加这个 marketplace，`enabledPlugins` 加这个插件（这是 Claude Code 安装插件的标准做法，其他已装插件也是这样记的）
 - 数据：放在 `${CLAUDE_PLUGIN_DATA}`（`~/.claude/plugins/data/` 下），升级时保留，卸载时默认删除（要保留就加 `--keep-data`）
 - 页面服务进程：开 Claude 会话时由 SessionStart 钩子在后台启动，会话退出后继续运行（实测父进程变为 1）；重启电脑后要等下次开会话才会再启动。监听内网端口，第一次有别的电脑访问时 macOS 防火墙会询问
 - 除了上面安装时写的两处，不改 `settings.json`，也不改 PATH、全局 CLAUDE.md，不用 launchd
 
-卸载：`claude plugin uninstall hourensou`（要保留数据就加 `--keep-data`），再 `claude plugin marketplace remove <marketplace 名>`。实测卸载会删数据目录和钥匙串里的密码，settings.json 里留下空的 `enabledPlugins: {}`；本目录（含 `bin/`）和 `~/.claude/plugins/cache/` 下的副本不删，要手动删。
+卸载：`claude plugin uninstall hourensou`（要保留数据就加 `--keep-data`），再 `claude plugin marketplace remove <marketplace 名>`。实测卸载会删数据目录和钥匙串里的密码，settings.json 里留下空的 `enabledPlugins: {}`；从本目录安装的，本目录（含 `libexec/`）不删；`~/.claude/plugins/cache/` 下的旧版本目录，Claude Code 在更新或卸载 14 天后清理。
 
 ### 限制
 
