@@ -209,6 +209,12 @@ UPDATE tasks SET source = CASE WHEN source != '' THEN source || ' · ' || reques
 ALTER TABLE tasks DROP COLUMN requester;
 `, `
 ALTER TABLE task_commits ADD COLUMN lines INTEGER;
+`, `
+CREATE TABLE task_loads (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
+  level INTEGER NOT NULL,
+  done_at INTEGER NOT NULL
+);
 `}
 
 func (s *Store) migrate() error {

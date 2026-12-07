@@ -68,6 +68,7 @@ func cmdServe(args []string) error {
 	go sum.loop(ctx)
 	tr := &translator{e: e, run: runClaude}
 	go tr.loop(ctx)
+	go (&rater{e: e, run: runClaude, dir: sum.dir, countLines: srv.CountLines}).loop(ctx)
 	srv.Ops = web.Ops{EditTask: e.editTask, ReviewNow: sum.ReviewNow, Summarize: sum.Now, Untranslated: tr.Untranslated, PasswordSet: os.Getenv(passwordEnv) != "",
 		// 两条登录检查各要一秒左右，设置页每次打开都查，同时跑
 		Connections: func(ctx context.Context) (web.CLIStatus, web.CLIStatus) {

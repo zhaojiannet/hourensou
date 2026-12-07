@@ -617,32 +617,21 @@ func TestShareLink(t *testing.T) {
 	}
 }
 
-func TestWorkloadScale(t *testing.T) {
-	for _, c := range []struct {
-		w    store.Workload
-		want int
-	}{
-		{store.Workload{Logs: 1}, 1},
-		{store.Workload{Logs: 9}, 4},
-		{store.Workload{Logs: 300}, 5},
-		{store.Workload{Logs: 1, Lines: 22}, 1},
-		{store.Workload{Logs: 3, Lines: 1541}, 3},
-		{store.Workload{Logs: 9, Lines: 1748}, 4},
-	} {
-		if got := workload(c.w); got != c.want {
-			t.Errorf("%+v = %d, want %d", c.w, got, c.want)
-		}
-	}
-}
-
 func TestBoardShowsWorkload(t *testing.T) {
 	f := setup(t)
+	done, err := f.st.Task(f.ids["done"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SetLoad(done.ID, 2, done.DoneAt); err != nil {
+		t.Fatal(err)
+	}
 	_, board := f.do(t, "GET", "/zh/", nil, "pw")
-	if !strings.Contains(board, `title="工作量 2/5：1 条进展，改动 240 行"`) {
-		t.Fatalf("有进展和提交的任务显示工作量:\n%s", board)
+	if !strings.Contains(board, `title="工作量 2/5：0 条进展"`) {
+		t.Fatalf("定过级的任务显示工作量:\n%s", board)
 	}
 	if n := strings.Count(board, `role="img" aria-label="工作量`); n != 1 {
-		t.Fatalf("没有进展也没有提交的任务不显示工作量，应只有 1 个，有 %d 个", n)
+		t.Fatalf("有进展和提交但还没定级的任务不显示工作量，应只有 1 个，有 %d 个", n)
 	}
 	if pend, _ := f.st.PendingCommits(); len(pend) != 0 {
 		t.Fatalf("打开页面时补算过的提交不再算: %+v", pend)

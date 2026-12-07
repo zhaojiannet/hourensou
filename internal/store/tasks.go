@@ -655,7 +655,7 @@ func (s *Store) replaceSource(old, name string) error {
 }
 
 // taskChildTables 是按 task_id 挂在任务上的表，删任务、删项目时一起删
-var taskChildTables = []string{"task_logs", "task_commits", "task_sessions", "corrections", "task_checks"}
+var taskChildTables = []string{"task_logs", "task_commits", "task_sessions", "corrections", "task_checks", "task_loads"}
 
 // DeleteTask 删掉任务和它的记录、提交、会话、纠正。在等它的任务改成不等任何任务，针对它的留言改成不挂任务，留言本身留着。
 func (s *Store) DeleteTask(id int64) error {
@@ -724,6 +724,8 @@ func (s *Store) MergeTask(from, into int64) error {
 		`DELETE FROM task_commits WHERE task_id = :from`,
 		`DELETE FROM task_sessions WHERE task_id = :from`,
 		`DELETE FROM task_checks WHERE task_id = :from`,
+		// 合并后工作量变了，两边的级别都作废，重新定
+		`DELETE FROM task_loads WHERE task_id IN (:from, :into)`,
 		`UPDATE corrections SET task_id = :into WHERE task_id = :from`,
 		`UPDATE messages SET task_id = :into WHERE task_id = :from`,
 		`UPDATE tasks SET wait_task = CASE id WHEN :into THEN NULL ELSE :into END WHERE wait_task = :from`,

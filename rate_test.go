@@ -1,0 +1,113 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zhaojiannet/hourensou/internal/store"
+)
+
+func TestRateLevelBelongsToOneCompletion(t *testing.T) {
+	e := testEnv(t)
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	e.st.Now = func() time.Time { return base }
+	done, doing := store.Done, store.Doing
+	id, err := e.st.AddTask("/p", "s1", store.Patch{Title: ptrS("加导出按钮"), Status: &doing, Log: "接口写完了"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateTask(id, "s1", store.Patch{Status: &done, Log: "页面上也能导出了"}); err != nil {
+		t.Fatal(err)
+	}
+	var got []rateFacts
+	r := &rater{e: e, dir: t.TempDir(), countLines: func() error { return nil },
+		run: func(_ context.Context, _, _, prompt, _ string) ([]byte, error) {
+			if err := json.Unmarshal([]byte(prompt), &got); err != nil {
+				t.Fatalf("prompt: %v", err)
+			}
+			return []byte(`{"items":[{"id":0,"level":3}]}`), nil
+		}}
+	if err := r.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Title != "加导出按钮" || len(got[0].Logs) != 2 || got[0].Days != 1 {
+		t.Fatalf("交给模型的任务: %+v", got)
+	}
+	if w, _ := e.st.Workloads(); w[id].Level != 3 {
+		t.Fatalf("定级后应存下 3 级: %+v", w[id])
+	}
+	if todo, _ := e.st.Unrated(); len(todo) != 0 {
+		t.Fatalf("定过级的不再定: %+v", todo)
+	}
+
+	e.st.Now = func() time.Time { return base.Add(24 * time.Hour) }
+	if err := e.st.UpdateTask(id, "s1", store.Patch{Status: &doing, Log: "还要支持 CSV"}); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := e.st.Workloads(); w[id].Level != 0 {
+		t.Fatalf("重新打开的任务不显示旧级别: %+v", w[id])
+	}
+	e.st.Now = func() time.Time { return base.Add(25 * time.Hour) }
+	if err := e.st.UpdateTask(id, "s1", store.Patch{Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	if todo, _ := e.st.Unrated(); len(todo) != 1 {
+		t.Fatalf("再次完成后要重新定级，因为活变多了: %+v", todo)
+	}
+}
+
+// 会话里的时长和提问归给紧接着写进展的任务：A 在 10:10 写进展，B 在 10:30 写，
+// 10:00–10:10 的 10 分钟和 10:00 的提问算 A，10:10–10:30 里隔不超过 15 分钟的 20 分钟和 10:20 的提问算 B。
+func TestSessionWorkGoesToNextLoggedTask(t *testing.T) {
+	e := testEnv(t)
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	at := func(min int) time.Time { return base.Add(time.Duration(min) * time.Minute) }
+	add := func(title string, min int) int64 {
+		e.st.Now = func() time.Time { return at(min) }
+		id, err := e.st.AddTask("/p", "s1", store.Patch{Title: ptrS(title), Log: title + "做完了"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a, b := add("A", 10), add("B", 30)
+
+	dir := t.TempDir()
+	var sb strings.Builder
+	line := func(kind string, min int, text string) {
+		ts := at(min).UTC().Format(time.RFC3339)
+		if kind == "user" {
+			fmt.Fprintf(&sb, `{"type":"user","sessionId":"s1","cwd":"/p","entrypoint":"cli","timestamp":%q,"origin":{"kind":"human"},"message":{"content":%q}}`+"\n", ts, text)
+			return
+		}
+		fmt.Fprintf(&sb, `{"type":"assistant","sessionId":"s1","cwd":"/p","timestamp":%q,"message":{"content":[{"type":"text","text":%q}]}}`+"\n", ts, text)
+	}
+	line("user", 0, "做 A")
+	line("assistant", 5, "在改")
+	line("assistant", 10, "A 好了")
+	line("user", 20, "做 B")
+	line("assistant", 30, "B 好了")
+	if err := os.MkdirAll(filepath.Join(dir, "-p"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "-p", "s1.jsonl"), []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &rater{e: e, dir: dir}
+	sw, err := r.sessionWork("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	near := func(x, want float64) bool { return math.Abs(x-want) < 0.01 }
+	if sw.tasks != 2 || !near(sw.minutes[a], 10) || !near(sw.minutes[b], 20) || !near(sw.prompts[a], 1) || !near(sw.prompts[b], 1) {
+		t.Fatalf("tasks=%d minutes=%v prompts=%v", sw.tasks, sw.minutes, sw.prompts)
+	}
+}
