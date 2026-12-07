@@ -637,3 +637,20 @@ func TestBoardShowsWorkload(t *testing.T) {
 		t.Fatalf("打开页面时补算过的提交不再算: %+v", pend)
 	}
 }
+
+func TestSafeNextRejectsOffsiteTricks(t *testing.T) {
+	for next, want := range map[string]string{
+		"/zh/task/3?x=1":      "/zh/task/3?x=1",
+		"":                    "/",
+		"https://evil.example": "/",
+		"//evil.example":      "/",
+		"/\\evil.example":     "/",
+		"/\t/evil.example":    "/",
+		"/\n/evil.example":    "/",
+		"/zh/\\evil":          "/",
+	} {
+		if got := safeNext(next); got != want {
+			t.Errorf("safeNext(%q) = %q, want %q", next, got, want)
+		}
+	}
+}
