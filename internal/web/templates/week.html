@@ -8,7 +8,7 @@
 {{- range .Groups}}
 <section class="overflow-hidden {{c "panel"}}"><h2 class="flex items-center gap-2 border-b {{c "line"}} px-4 py-3 {{c "subhead"}} bg-zinc-50 dark:bg-white/5">{{template "dot" .Kind}}{{.Name}}<span class="font-normal {{c "muted"}} tabular-nums">{{len .Items}}</span></h2>
 {{- if .Items}}
-<ul class="{{c "divide"}}">{{range .Items}}<li class="px-4 py-3"><a class="{{c "title"}}" href="{{$l.Base}}/task/{{.ID}}">{{.Title}}</a><div class="mt-0.5 flex flex-wrap items-center justify-between gap-x-4"><span class="flex flex-wrap gap-x-3 {{c "muted"}} tabular-nums"><span>{{.Project}}</span>{{if .Pct}}<span>{{.Progress}}%</span>{{end}}</span><span class="tabular-nums">{{if .Finished}}<span class="whitespace-nowrap {{c "muted"}}">{{.Finished}}</span>{{else}}{{template "due" dict "L" $l "C" .}}{{end}}</span></div>{{if .Wait}}<p class="mt-1 {{c "waitLine"}}">{{template "wait" dict "L" $l "W" .Wait}}</p>{{end}}</li>{{end}}</ul>
+<ul class="{{c "divide"}}">{{range .Items}}<li class="px-4 py-3"><a class="{{c "title"}}" href="{{$l.Base}}/task/{{.ID}}">{{.Title}}</a><div class="mt-0.5 flex flex-wrap items-center justify-between gap-x-4"><span class="flex flex-wrap gap-x-3 {{c "muted"}} tabular-nums"><span>{{.Project}}</span>{{if and .Pct (not .Held)}}<span>{{.Progress}}%</span>{{end}}</span><span class="tabular-nums">{{if .Finished}}<span class="whitespace-nowrap {{c "muted"}}">{{.Finished}}</span>{{else}}{{template "due" dict "L" $l "C" .}}{{end}}</span></div>{{if .Wait}}<p class="mt-1 {{c "waitLine"}}">{{template "wait" dict "L" $l "W" .Wait}}</p>{{end}}</li>{{end}}</ul>
 {{- else}}
 <p class="px-4 py-3 {{c "muted"}}">{{$l.T "none"}}</p>
 {{- end}}

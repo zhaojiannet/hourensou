@@ -18,7 +18,7 @@
 <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
 <div class="flex flex-col gap-6">
 <section class="{{c "panel"}} p-6">
-<div class="flex items-baseline justify-between"><h2 class="{{c "subhead"}}">{{$l.T "progress"}}</h2><span class="{{c "subhead"}} tabular-nums">{{.C.Progress}}%</span></div>
+<div class="flex items-baseline justify-between"><h2 class="{{c "subhead"}}">{{$l.T "progress"}}</h2>{{if not .C.Held}}<span class="{{c "subhead"}} tabular-nums">{{.C.Progress}}%</span>{{end}}</div>
 <div class="mt-2 flex">{{template "track" dict "Tone" .Tone "Progress" .C.Progress}}</div>
 {{- if .Logs}}
 {{/* 改了状态的记录，圆点用那个状态的颜色；只写进展的用灰点 */}}

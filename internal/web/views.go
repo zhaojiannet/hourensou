@@ -115,9 +115,11 @@ type card struct {
 	Wait     *wait
 	WaitMore string // 受阻在等什么，显示在标题下面
 	// Checks 只有跑过的检查，没跑的不显示
-	Checks    []tagItem
-	Bar       bool
-	Progress  int
+	Checks   []tagItem
+	Bar      bool
+	Progress int
+	// Held 是代码已提交、程序在等推送和部署：不显示百分比，免得跟「待推送」一起看着像已经做完
+	Held      bool
 	Tone      string
 	Starts    string
 	Due       string
@@ -186,7 +188,7 @@ func (sn *snapshot) card(l *Lang, t store.Task) card {
 		c.Finished = l.T("finished", "d", MD(time.Unix(t.DoneAt, 0).In(sn.now.Location())))
 	}
 	if t.Status == store.Doing {
-		c.Bar = true
+		c.Bar, c.Held = true, t.AutoDone
 		switch {
 		case c.Overdue > 0:
 			c.Tone = "late"
