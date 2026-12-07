@@ -570,8 +570,10 @@ func (sn *snapshot) msgView(l *Lang, m store.Message) msgView {
 		} else {
 			v.About = l.T("other_work")
 		}
-	case m.Project != "":
+	case m.Project != "" && !sn.cfg.Excluded(m.Project):
 		v.About = l.T("new_in", "x", sn.name(m.Project))
+	case m.Project != "":
+		v.About = l.T("other_work")
 	default:
 		v.About = l.T("new_unsure")
 	}

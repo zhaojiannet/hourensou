@@ -654,3 +654,14 @@ func TestSafeNextRejectsOffsiteTricks(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageInExcludedProjectHidesName(t *testing.T) {
+	f := setup(t)
+	if _, err := f.st.AddMessage(store.Message{Project: "/w/hidden", Body: "加个导出"}); err != nil {
+		t.Fatal(err)
+	}
+	_, body := f.do(t, "GET", "/zh/message", nil, "pw")
+	if strings.Contains(body, "新需求 · hidden") || !strings.Contains(body, "一项未公开的工作") {
+		t.Fatalf("隐藏项目的反馈不显示项目名:\n%s", body)
+	}
+}
