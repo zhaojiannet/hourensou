@@ -218,7 +218,7 @@ func (sn *snapshot) wait(l *Lang, t store.Task) *wait {
 	return w
 }
 
-// blockedTag 是受阻的短标签和标题下面的说明。等的任务已经完成时提示可以继续，标记要等下一次整理才清掉。
+// blockedTag 是受阻的短标签和标题下面的说明。等的任务已经完成时提示可以继续，后台 resolveWaits 判断完才清掉标记。
 func blockedTag(l *Lang, w *wait) (tag, kind, more string) {
 	switch {
 	case w.Done:

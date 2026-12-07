@@ -164,6 +164,7 @@ func (s *summarizer) tick(ctx context.Context) {
 		}
 	}
 	s.closeDead(ctx, cfg)
+	s.resolveWaits(ctx, cfg)
 	s.maybeReview(ctx, cfg)
 }
 
@@ -223,7 +224,11 @@ func (s *summarizer) chunk(ctx context.Context, cfg config.Config, c transcript.
 		return t.Status == store.Cancelled || (t.Status == store.Done && t.DoneAt < cutoff)
 	})
 	commits := recentCommits(c, root)
-	prompt, err := s.prompt(cfg, c, root, tasks, commits)
+	awaiting, err := s.awaiting(cfg, c.Session)
+	if err != nil {
+		return err
+	}
+	prompt, err := s.prompt(cfg, c, root, tasks, commits, awaiting)
 	if err != nil {
 		return err
 	}
@@ -236,8 +241,21 @@ func (s *summarizer) chunk(ctx context.Context, cfg config.Config, c transcript.
 	if at > s.e.st.Now().Unix() {
 		at = 0
 	}
-	s.apply(cfg, "summarize "+c.Session, c.Session, root, tasks, commits, at, res.Ops)
+	s.apply(cfg, "summarize "+c.Session, c.Session, root, tasks, commits, at, res.Ops, awaiting)
 	return nil
+}
+
+// awaiting 列出各项目里受阻、只写了在等什么的任务。交接给别的会话、别的项目时，受阻那边整理时还没有接手的任务可关联，
+// 要靠接手的会话整理时认出来，见 awaited_by。这个会话自己的任务不列，它不会等自己
+func (s *summarizer) awaiting(cfg config.Config, session string) ([]store.Task, error) {
+	all, err := s.e.st.Tasks("")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(all, func(t store.Task) bool {
+		return t.Status != store.Doing || t.WaitTask != 0 || t.WaitNote == "" || t.LastSession == session ||
+			cfg.Excluded(t.Project) || s.skip(t.Project)
+	}), nil
 }
 
 // scratch 判断是不是临时目录里的会话（测试、试验用的），这种不记。
@@ -395,7 +413,7 @@ func (s *summarizer) writeCorrections(b *strings.Builder, cfg config.Config) err
 	return nil
 }
 
-func (s *summarizer) prompt(cfg config.Config, c transcript.Chunk, root string, tasks []store.Task, commits []commit) (string, error) {
+func (s *summarizer) prompt(cfg config.Config, c transcript.Chunk, root string, tasks []store.Task, commits []commit, awaiting []store.Task) (string, error) {
 	tj, err := s.taskViews(tasks, c.Session, 1)
 	if err != nil {
 		return "", err
@@ -403,6 +421,13 @@ func (s *summarizer) prompt(cfg config.Config, c transcript.Chunk, root string, 
 	var b strings.Builder
 	writeHeader(&b, cfg, root, s.e.st.Now())
 	fmt.Fprintf(&b, "这个项目现有的任务（this_session 为 true 的是这个会话以前登记、更新过的；auto_done 为 true 的在等推送、构建，由程序自动完成）：\n%s\n\n", tj)
+	if len(awaiting) > 0 {
+		b.WriteString("各项目里受阻、在等别处的任务（wait_note 是在等什么）：\n")
+		for _, t := range awaiting {
+			fmt.Fprintf(&b, "- #%d %s「%s」：%s\n", t.ID, cfg.Name(t.Project), t.Title, t.WaitNote)
+		}
+		b.WriteString("\n")
+	}
 	b.WriteString("这段对话期间相关仓库里的新提交：\n")
 	writeCommits(&b, cfg, commits)
 	b.WriteString("\n")
@@ -421,6 +446,7 @@ const summarizeSystem = `你替一位开发者维护一个给别人看的工作�
 一个会话基本只办一件事，看板上就是一条任务。这个会话已经有任务（this_session 为 true）时，这段对话里做的事都记进那一条的 log：调研、讲清楚现状、梳理差异、出对照表、查数据、定规则和方案、做预览、改代码、上线，都是这件事的进展，不另建任务。那条已经 done、对话又接着推进时，把 status 改回 doing 继续记。那条的标题只写了其中一步（比如「梳理……的差异」「调研……的做法」「……规则定稿」）时，给 title 改成需求本身。只有用户在这个会话里明确提出一件跟原来毫不相干的新需求（换了一个功能、换了项目）时才另建。
 这个会话还没有任务时，按用户在这个会话里最先提的需求建一条，标题写需求本身，不写当前正在做的那一步。
 会话以外的现有任务：对话接着做的是其中某一件（哪怕说法不同、修上一轮的问题、按用户反馈调整），就更新那一条，不要重复建。什么都不用改就返回空数组。
+别处在等的事：这段对话做的正是「各项目里受阻、在等别处的任务」里某几条在等的事（比如那边把需求交给了这个会话来实现），在登记这件事的那条 op 里给 awaited_by 填那几条的任务号，它们会改成等这件事完成。拿不准不给。
 
 ` + statusRules + `
 进度 progress 按实际估一个 0 到 100 的数。用户提到期限时填 due（YYYY-MM-DD）。
@@ -430,7 +456,7 @@ const summarizeSystem = `你替一位开发者维护一个给别人看的工作�
 
 ` + writingRules
 
-// statusRules 是整理和每天复查共用的状态说明
+// statusRules 是整理、会话收尾、每天复查和处理受阻任务共用的状态说明
 const statusRules = `状态：
 - planned：定了要做，还没开始，也没定日子。用户说以后再做、先记下的都是 planned，哪怕同时在等外部答复（比如等设计稿出来再动手）
 - scheduled：定了哪天开始，同时给 start（YYYY-MM-DD）
@@ -468,6 +494,7 @@ type op struct {
 	WaitNote     string   `json:"wait_note"`
 	WaitTask     int64    `json:"wait_task"`
 	Unblock      bool     `json:"unblock"`
+	AwaitedBy    []int64  `json:"awaited_by"`
 	Checks       []check  `json:"checks"`
 	Start        string   `json:"start"`
 	Due          string   `json:"due"`
@@ -499,6 +526,7 @@ var summarySchema = strings.NewReplacer(
 "wait_note":{"type":"string","description":"受阻时在等什么"},
 "wait_task":{"type":"integer","description":"受阻时在等的另一条任务的任务号"},
 "unblock":{"type":"boolean","description":"受阻的事解决了"},
+"awaited_by":{"type":"array","items":{"type":"integer"},"description":"别处在等这件事的受阻任务的任务号"},
 "checks":{"type":"array","items":{"type":"object","properties":{
 "kind":{"type":"string","enum":CHECK_KINDS},
 "result":{"type":"string","enum":CHECK_RESULTS},
@@ -534,24 +562,35 @@ func jsonList(vs []string) string {
 }
 
 // apply 逐条执行整理结果。一条出错只记日志、跳过，不让一条坏数据挡住这段对话的其他结果。
-// session 为空表示不是某个会话里的事（每天复查），不改任务记的会话；at 为 0 表示用现在的时间。
-func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks []store.Task, commits []commit, at int64, ops []op) {
+// session 为空表示不是某个会话里的事（每天复查、resolveWait），不改任务记的会话；at 为 0 表示用现在的时间。
+// awaiting 是 awaited_by 能关联的受阻任务，没给模型看过的为 nil。
+func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks []store.Task, commits []commit, at int64, ops []op, awaiting []store.Task) {
 	log.Printf("%s (%s): %d ops", label, filepath.Base(root), len(ops))
 	for _, o := range ops {
 		o.Source = store.MapSources(o.Source, cfg.Renamed)
-		if err := s.applyOp(session, root, tasks, commits, at, o); err != nil {
+		id, err := s.applyOp(session, root, tasks, commits, at, o)
+		if err != nil {
 			log.Printf("%s: %s #%d: %v", label, o.Action, o.ID, err)
+			continue
+		}
+		for _, w := range o.AwaitedBy {
+			if w == id || !slices.ContainsFunc(awaiting, func(t store.Task) bool { return t.ID == w }) {
+				continue
+			}
+			if err := s.e.st.UpdateTask(w, "", store.Patch{WaitTask: &id, By: store.ByAuto}); err != nil {
+				log.Printf("%s: #%d awaits #%d: %v", label, w, id, err)
+			}
 		}
 	}
 }
 
-func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits []commit, at int64, o op) error {
+func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits []commit, at int64, o op) (int64, error) {
 	p := store.Patch{Log: o.Log, At: at, By: store.ByAuto}
 	var cur *store.Task
 	if o.Action == "update" {
 		i := slices.IndexFunc(tasks, func(t store.Task) bool { return t.ID == o.ID })
 		if i < 0 {
-			return errors.New("not a task of this project")
+			return 0, errors.New("not a task of this project")
 		}
 		cur = &tasks[i]
 	}
@@ -583,7 +622,7 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 	if o.Status != "" && (cur == nil || !cur.AutoDone) {
 		st, err := store.ParseStatus(o.Status)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		p.Status = &st
 	}
@@ -597,7 +636,7 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 		if o.Stage != "" {
 			g, err := store.ParseStage(o.Stage)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			p.Stage = &g
 		}
@@ -629,17 +668,17 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 		s.e.holdDone(p.CommitList(root), &p)
 		id, err := s.e.st.AddTask(root, session, p)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		return s.setChecks(id, at, o.Checks)
+		return id, s.setChecks(id, at, o.Checks)
 	}
 	if _, err := s.e.holdUpdate(*cur, &p); err != nil {
-		return err
+		return 0, err
 	}
 	if err := s.e.st.UpdateTask(cur.ID, session, p); err != nil {
-		return err
+		return 0, err
 	}
-	return s.setChecks(cur.ID, at, o.Checks)
+	return cur.ID, s.setChecks(cur.ID, at, o.Checks)
 }
 
 func (s *summarizer) setChecks(id, at int64, checks []check) error {

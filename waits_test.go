@@ -1,0 +1,88 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zhaojiannet/hourensou/internal/store"
+)
+
+func TestHandoffAcrossProjectsResolvesWait(t *testing.T) {
+	e := testEnv(t)
+	web, api := t.TempDir(), t.TempDir()
+	doing := store.Doing
+	note := "等接口会话做好数据接口"
+	waiting, _ := e.st.AddTask(web, "s0", store.Patch{Title: ptrS("报表页接新数据接口"), Status: &doing, WaitNote: &note})
+	plain, _ := e.st.AddTask(web, "s0", store.Patch{Title: ptrS("没受阻的"), Status: &doing})
+
+	var handoff string
+	s, prompts := testSummarizer(t, e, func(p string) (string, error) {
+		if strings.Contains(p, "它在等的任务") {
+			return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"status":"done","log":"数据接口已上线，这件事完成"}]}`, waiting), nil
+		}
+		handoff = p
+		return fmt.Sprintf(`{"ops":[{"action":"add","title":"数据接口按新格式输出","status":"doing","log":"接手需求","awaited_by":[%d,%d]}]}`, waiting, plain), nil
+	})
+	writeTranscript(t, s, "s1", api, e.st.Now().Add(-5*time.Minute), "按报表页那边定的格式做数据接口")
+	s.tick(context.Background())
+
+	if !strings.Contains(handoff, note) || strings.Contains(handoff, "没受阻的") {
+		t.Fatalf("整理时应列出别的项目里受阻在等的任务，只列这种: %s", handoff)
+	}
+	tasks, _ := e.st.Tasks(api)
+	if len(tasks) != 1 {
+		t.Fatalf("api tasks = %+v", tasks)
+	}
+	impl := tasks[0].ID
+	if tk, _ := e.st.Task(waiting); tk.WaitTask != impl || tk.Status != store.Doing {
+		t.Fatalf("受阻任务应改成等接手的任务: %+v", tk)
+	}
+	if tk, _ := e.st.Task(plain); tk.WaitTask != 0 {
+		t.Fatalf("没在等的任务不能被 awaited_by 关联: %+v", tk)
+	}
+
+	n := len(*prompts)
+	s.tick(context.Background())
+	if len(*prompts) != n {
+		t.Fatal("等的任务没完成，不应调模型")
+	}
+
+	done := store.Done
+	if err := e.st.UpdateTask(impl, "", store.Patch{Status: &done, Log: "已上线"}); err != nil {
+		t.Fatal(err)
+	}
+	s.tick(context.Background())
+	if len(*prompts) != n+1 || !strings.Contains((*prompts)[n], "数据接口按新格式输出") || !strings.Contains((*prompts)[n], "已上线") {
+		t.Fatalf("等的任务完成后应把两条交给模型判断: %v", (*prompts)[n:])
+	}
+	if tk, _ := e.st.Task(waiting); tk.Status != store.Done || tk.WaitTask != 0 {
+		t.Fatalf("模型判断办成了应标完成: %+v", tk)
+	}
+	s.tick(context.Background())
+	if len(*prompts) != n+1 {
+		t.Fatal("处理过的不应再调模型")
+	}
+}
+
+func TestResolveWaitUnblocksWhenModelKeepsIt(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	doing, cancelled := store.Doing, store.Cancelled
+	target, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("接口改版"), Status: &doing})
+	waiting, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("页面接新接口"), Status: &doing, WaitTask: &target, WaitNote: ptrS("等接口")})
+	if err := e.st.UpdateTask(target, "", store.Patch{Status: &cancelled, Reason: ptrS("不做了")}); err != nil {
+		t.Fatal(err)
+	}
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	s.tick(context.Background())
+	s.tick(context.Background())
+	if len(*prompts) != 1 {
+		t.Fatalf("应只问一次模型，实际 %d 次", len(*prompts))
+	}
+	if tk, _ := e.st.Task(waiting); tk.Status != store.Doing || tk.WaitTask != 0 || tk.WaitNote != "" {
+		t.Fatalf("模型没解除也要解除受阻，免得每轮重问: %+v", tk)
+	}
+}

@@ -98,7 +98,7 @@ func (s *summarizer) closeSession(ctx context.Context, cfg config.Config, sessio
 		ops := slices.DeleteFunc(res.Ops, func(o op) bool {
 			return o.Action != "update" || !slices.ContainsFunc(ts, func(t store.Task) bool { return t.ID == o.ID })
 		})
-		s.apply(cfg, "close "+session, session, root, ts, commits, 0, ops)
+		s.apply(cfg, "close "+session, session, root, ts, commits, 0, ops, nil)
 	}
 	return s.e.st.ForgetSession(session)
 }
