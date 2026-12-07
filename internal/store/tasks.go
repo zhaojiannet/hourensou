@@ -560,7 +560,7 @@ type Correction struct {
 	Note    string
 }
 
-// Corrections 返回最近 n 条用户改过后台整理结果的记录，新的在前。
+// Corrections 返回最近 n 条用户改过后台整理结果的记录，新的在前；n 为负数时返回全部。
 func (s *Store) Corrections(n int) ([]Correction, error) {
 	rows, err := s.db.Query(`SELECT c.id, c.at, t.project, c.before, c.after, c.note FROM corrections c
 JOIN tasks t ON t.id = c.task_id ORDER BY c.at DESC, c.id DESC LIMIT ?`, n)

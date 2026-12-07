@@ -223,7 +223,7 @@ func (s *summarizer) chunk(ctx context.Context, cfg config.Config, c transcript.
 	tasks = slices.DeleteFunc(tasks, func(t store.Task) bool {
 		return t.Status == store.Cancelled || (t.Status == store.Done && t.DoneAt < cutoff)
 	})
-	commits := recentCommits(c, root)
+	commits := recentCommits(cfg, c, root)
 	awaiting, err := s.awaiting(cfg, c.Session)
 	if err != nil {
 		return err
@@ -278,14 +278,14 @@ type commit struct {
 	Pushed  bool
 }
 
-// recentCommits 列出这段对话期间在相关仓库里的新提交：会话所在项目，加上改过文件的其他仓库。
-func recentCommits(c transcript.Chunk, root string) []commit {
+// recentCommits 列出这段对话期间在相关仓库里的新提交：会话所在项目，加上改过文件的其他仓库，隐藏的项目不算。
+func recentCommits(cfg config.Config, c transcript.Chunk, root string) []commit {
 	roots := []string{root}
 	for _, it := range c.Items {
 		if it.Kind != transcript.Edit {
 			continue
 		}
-		if r, inGit := paths.ProjectRoot(filepath.Dir(it.Text)); inGit && !slices.Contains(roots, r) {
+		if r, inGit := paths.ProjectRoot(filepath.Dir(it.Text)); inGit && !slices.Contains(roots, r) && !cfg.Excluded(r) {
 			roots = append(roots, r)
 		}
 	}
@@ -398,10 +398,16 @@ const correctionExamples = 30
 
 // writeCorrections 把用户改过后台整理结果的例子写进去，让模型照用户的习惯判断。
 func (s *summarizer) writeCorrections(b *strings.Builder, cfg config.Config) error {
-	cs, err := s.e.st.Corrections(correctionExamples)
-	if err != nil || len(cs) == 0 {
+	cs, err := s.e.st.Corrections(-1)
+	if err != nil {
 		return err
 	}
+	// 先去掉隐藏项目的再截取，不然它们会占掉名额
+	cs = slices.DeleteFunc(cs, func(c store.Correction) bool { return cfg.Excluded(c.Project) })
+	if len(cs) == 0 {
+		return nil
+	}
+	cs = cs[:min(len(cs), correctionExamples)]
 	b.WriteString("用户以前改过的整理结果（「原来」是整理出的样子，「改成」是用户要的样子），遇到类似情况照用户的改法判断：\n")
 	for _, c := range cs {
 		fmt.Fprintf(b, "- %s %s：原来 %s，改成 %s", time.Unix(c.At, 0).Local().Format("01-02"), cfg.Name(c.Project), c.Before, c.After)

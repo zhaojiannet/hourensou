@@ -53,7 +53,7 @@ func TestTranslate(t *testing.T) {
 	doing := store.Doing
 	pub := add("/p", store.Patch{Title: ptrS("标签系统"), Status: &doing, Log: "接口写完了", Source: ptrS("佐藤さん、山田さん")})
 	add("/p", store.Patch{Title: ptrS("不公开的事"), Status: &doing, Private: ptrB(true)})
-	add("/hidden", store.Patch{Title: ptrS("隐藏项目的事")})
+	hid := add("/hidden", store.Patch{Title: ptrS("隐藏项目的事")})
 	done := store.Done
 	old := e.st.Now
 	e.st.Now = func() time.Time { return old().AddDate(0, 0, -40) }
@@ -61,6 +61,12 @@ func TestTranslate(t *testing.T) {
 	e.st.Now = old
 	if _, err := e.st.AddMessage(store.Message{TaskID: pub, Body: "什么时候上线？"}); err != nil {
 		t.Fatal(err)
+	}
+
+	for _, m := range []store.Message{{TaskID: hid, Body: "隐藏任务的反馈"}, {Project: "/hidden", Body: "隐藏项目的新需求"}} {
+		if _, err := e.st.AddMessage(m); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	tr, calls := testTranslator(t, e)
@@ -88,7 +94,7 @@ func TestTranslate(t *testing.T) {
 			t.Errorf("应翻译 %q: %s", want, got)
 		}
 	}
-	for _, skip := range []string{"不公开的事", "隐藏项目的事", "很早完成的事", "山田さん"} {
+	for _, skip := range []string{"不公开的事", "隐藏项目的事", "隐藏任务的反馈", "隐藏项目的新需求", "很早完成的事", "山田さん"} {
 		if strings.Contains(got, skip) {
 			t.Errorf("不应翻译 %q", skip)
 		}

@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zhaojiannet/hourensou/internal/config"
+	"github.com/zhaojiannet/hourensou/internal/paths"
 	"github.com/zhaojiannet/hourensou/internal/proc"
 	"github.com/zhaojiannet/hourensou/internal/store"
+	"github.com/zhaojiannet/hourensou/internal/transcript"
 )
 
 // testSummarizer 建一个假的 ~/.claude/projects，run 换成直接返回给定结果，并记下发给模型的内容
@@ -275,6 +278,45 @@ func TestSummarizeSkipsExcludedKeepsClaudeReport(t *testing.T) {
 	s.tick(context.Background())
 	if len(*prompts) != 1 || strings.Contains((*prompts)[0], "隐藏的项目") || !strings.Contains((*prompts)[0], "已经改好，正式站显示对了") {
 		t.Fatalf("隐藏的项目不整理；只有 Claude 汇报结果的也要整理: %v", *prompts)
+	}
+}
+
+// 在别的项目里整理时，也不能带上隐藏项目的纠正记录和提交；隐藏项目的纠正再多也不占名额
+func TestSummarizeLeavesOutHidden(t *testing.T) {
+	e := testEnv(t)
+	root, hidden := t.TempDir(), gitRepo(t)
+	gitRun(t, hidden, "commit", "-q", "--allow-empty", "-m", "fix: 隐藏项目的提交")
+	doing, planned := store.Doing, store.Planned
+	correct := func(project, note string) {
+		id, err := e.st.AddTask(project, "s0", store.Patch{Title: ptrS("任务"), Status: &doing, By: store.ByAuto})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.st.UpdateTask(id, "s0", store.Patch{Status: &planned, Log: note, By: store.ByManual}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	correct(root, "公开的说明")
+	for range correctionExamples {
+		correct(hidden, "隐藏的说明")
+	}
+	chunk := transcript.Chunk{Items: []transcript.Item{{Kind: transcript.Edit, At: e.st.Now(), Text: filepath.Join(hidden, "a.txt")}}}
+	if cs := recentCommits(config.Config{}, chunk, root); !slices.ContainsFunc(cs, func(c commit) bool { return c.Subject == "fix: 隐藏项目的提交" }) {
+		t.Fatalf("没隐藏时应带上改过文件的其他仓库的提交: %+v", cs)
+	}
+
+	cfg := config.Config{Exclude: []string{paths.Clean(hidden)}}
+	if cs := recentCommits(cfg, chunk, root); len(cs) != 0 {
+		t.Errorf("不应带上隐藏项目的提交: %+v", cs)
+	}
+	cfg.Exclude = append(cfg.Exclude, hidden)
+	s, _ := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	var b strings.Builder
+	if err := s.writeCorrections(&b, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.String(); strings.Contains(got, "隐藏的说明") || !strings.Contains(got, "公开的说明") {
+		t.Errorf("只应带上没隐藏的项目的纠正:\n%s", got)
 	}
 }
 
