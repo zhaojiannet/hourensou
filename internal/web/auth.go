@@ -7,9 +7,9 @@ import (
 	"encoding/hex"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -105,11 +105,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 // safeNext 只接受本站的路径，防止登录后被带到别的网站。
-// 浏览器解析 Location 时会删掉制表符、换行，把「\」当「/」，「/\t/x」「/\x」都会变成「//x」跳到别的网站；控制字符 url.Parse 会报错
+// 浏览器解析 Location 时会删掉制表符、换行，把「\」当「/」，「/\t/x」会变成「//x」跳到别的网站。
+// 「#」也不收：http.Redirect 连「#」后面一起整理路径，「/x#/../y」会变成「/y」；next 来自 RequestURI，本来就没有「#」
 func safeNext(next string) string {
-	u, err := url.Parse(next)
-	if err != nil || u.Scheme != "" || u.Host != "" || !strings.HasPrefix(next, "/") ||
-		strings.HasPrefix(next, "//") || strings.Contains(next, `\`) {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") ||
+		strings.ContainsAny(next, `\#`) || strings.ContainsFunc(next, unicode.IsControl) {
 		return "/"
 	}
 	return next

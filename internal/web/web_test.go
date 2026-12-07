@@ -648,6 +648,7 @@ func TestSafeNextRejectsOffsiteTricks(t *testing.T) {
 		"/\t/evil.example":    "/",
 		"/\n/evil.example":    "/",
 		"/zh/\\evil":          "/",
+		"/x#/../\t/evil.example": "/",
 	} {
 		if got := safeNext(next); got != want {
 			t.Errorf("safeNext(%q) = %q, want %q", next, got, want)
