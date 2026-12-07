@@ -230,7 +230,7 @@ func TestAuth(t *testing.T) {
 		!strings.Contains(body, `name="password"`) || !strings.Contains(body, `value="/ja/week"`) || !strings.Contains(body, "パスワード") {
 		t.Fatalf("没登录应显示页面里的登录表单，不弹浏览器密码框: %d %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
 	}
-	for _, p := range []string{"/favicon.svg", "/static/app.js"} {
+	for _, p := range []string{"/favicon.svg", "/apple-touch-icon.png", "/static/app.js"} {
 		if resp, _ := f.do(t, "GET", p, nil, ""); resp.StatusCode != 200 {
 			t.Errorf("登录页要用的 %s 应能直接取: %d", p, resp.StatusCode)
 		}
@@ -474,7 +474,7 @@ func TestEmptyBoard(t *testing.T) {
 
 func TestAssets(t *testing.T) {
 	f := setup(t)
-	for _, p := range []string{"/favicon.svg", "/static/app.js"} {
+	for _, p := range []string{"/favicon.svg", "/apple-touch-icon.png", "/static/app.js"} {
 		if resp, _ := f.do(t, "GET", p, nil, "pw"); resp.StatusCode != 200 {
 			t.Errorf("%s: status %d", p, resp.StatusCode)
 		}

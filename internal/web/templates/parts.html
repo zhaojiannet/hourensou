@@ -1,4 +1,4 @@
-{{define "logo"}}<svg class="size-6" viewBox="0 0 24 24" aria-hidden="true"><rect class="fill-blue-600 dark:fill-blue-500" width="24" height="24" rx="6"/><g class="fill-white"><rect x="6" y="6.5" width="6" height="2.5" rx="1.25"/><rect x="6" y="10.75" width="9" height="2.5" rx="1.25"/><rect x="6" y="15" width="12" height="2.5" rx="1.25"/></g></svg>{{end}}
+{{define "logo"}}<img class="size-6" src="/favicon.svg?v={{.}}" alt="">{{end}}
 
 {{define "icon-alert"}}<svg class="size-4 shrink-0 {{.}}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 15A7 7 0 1 0 8 1a7 7 0 0 0 0 14ZM8 4a.75.75 0 0 1 .75.75v3a.75.75 0 0 1-1.5 0v-3A.75.75 0 0 1 8 4Zm0 8a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" clip-rule="evenodd"/></svg>{{end}}
 
@@ -82,6 +82,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · 報連相</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/style.css?v={{.Build}}">
 </head>
 <body class="bg-zinc-50 {{.L.Font}} text-base/6 text-zinc-950 antialiased accent-blue-600 selection:bg-blue-600/15 sm:text-sm/6 dark:bg-zinc-950 dark:text-white">{{end}}

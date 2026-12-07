@@ -19,7 +19,7 @@ const (
 )
 
 // 登录页要用到的样式和图标，没登录也得能取到
-var public = map[string]bool{"/favicon.svg": true, "/static/style.css": true, "/static/app.js": true, "/login": true}
+var public = map[string]bool{"/favicon.svg": true, "/apple-touch-icon.png": true, "/static/style.css": true, "/static/app.js": true, "/login": true}
 
 // authToken 由密码算出，cookie 里不存密码本身；改了密码，之前记住的登录全部失效。
 func (s *Server) authToken() string {

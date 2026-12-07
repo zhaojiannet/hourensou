@@ -113,7 +113,7 @@ Hourensou（報連相）是一个 Claude Code 插件：Claude 在会话里干活
   - 每次最多 40 条、6000 字交给模型，一次给出全部提供语言的译文，每分钟最多 3 批；失败下一分钟再试。翻译记录也写进设置页的整理记录里
   - 译文存在 `translations` 表，键是原文内容的哈希加语言。原文一改哈希就变，自然重新翻；同样的原文只翻一次
   - 页面按页面语言换成译文，还没翻好的显示原文。想看原文就切到原文所用的语言。复制的简报跟页面显示的一致。编辑页和设置页显示原文，因为改的是原文
-- 品牌：页面左上角是标志加「報連相」，宽屏再加灰色的「Hourensou」。标志是蓝色圆角方块里三条由短到长的白条，代表报告、联络、商量，也用作网页图标（`internal/web/assets/favicon.svg`）
+- 品牌：页面左上角是标志加「報連相」，宽屏再加灰色的「Hourensou」。标志是深色圆角方块里一个终端提示符「>」和三条进度条：「>」代表 Claude 会话，三条依次是已完成、进行中、受阻的任务。页面上的标志和网页图标是同一个文件（`internal/web/assets/favicon.svg`），手机主屏图标是 `apple-touch-icon.png`，README 用 `assets/logo.svg`
 - 样式用 Tailwind v4：构建时在容器里用官方单文件程序（v4.3.5，不需要 Node）生成一个 CSS 文件，打包进 Go 程序
 - 数据存在一个 SQLite 文件里，开 WAL，驱动用纯 Go 的 `modernc.org/sqlite`，编译进程序。每年大约 1000 条任务、10 万条会话记录。表结构升级用 SQLite 自带的 `PRAGMA user_version` 记版本，程序启动时按顺序执行没执行过的语句
 - Go 1.27，模块名 `github.com/zhaojiannet/hourensou`。编译时写入构建号

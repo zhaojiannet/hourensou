@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /favicon.svg", s.asset("favicon.svg"))
+	mux.HandleFunc("GET /apple-touch-icon.png", s.asset("apple-touch-icon.png"))
 	mux.HandleFunc("GET /static/style.css", s.asset("style.css"))
 	mux.HandleFunc("GET /static/app.js", s.asset("app.js"))
 	mux.HandleFunc("GET /{$}", s.root)
@@ -144,6 +145,8 @@ func (s *Server) asset(name string) http.HandlerFunc {
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		case strings.HasSuffix(name, ".svg"):
 			w.Header().Set("Content-Type", "image/svg+xml")
+		case strings.HasSuffix(name, ".png"):
+			w.Header().Set("Content-Type", "image/png")
 		}
 		// 页面引用时带了 ?v=构建号，换程序后地址会变，所以可以长缓存
 		if r.URL.Query().Get("v") != "" {

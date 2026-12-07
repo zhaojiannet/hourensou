@@ -1,7 +1,7 @@
 {{define "login"}}{{template "head" dict "L" .L "Title" (.L.T "login_title") "Build" .Build}}
 <main class="flex min-h-dvh items-center justify-center px-4 py-16">
 <form class="w-full max-w-sm {{c "panel"}} p-6 sm:p-8" method="post" action="/login">
-<div class="flex items-center gap-2">{{template "logo"}}<span class="font-semibold tracking-wide">報連相</span><span class="font-medium {{c "muted"}}">Hourensou</span></div>
+<div class="flex items-center gap-2">{{template "logo" .Build}}<span class="font-semibold tracking-wide">報連相</span><span class="font-medium {{c "muted"}}">Hourensou</span></div>
 <h1 class="mt-6 text-lg/7 font-semibold">{{.L.T "login_title"}}</h1>
 <input type="hidden" name="next" value="{{.Next}}">
 <label class="mt-4 flex flex-col"><span class="sr-only">{{.L.T "login_password"}}</span>
