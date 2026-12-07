@@ -86,3 +86,28 @@ func TestResolveWaitUnblocksWhenModelKeepsIt(t *testing.T) {
 		t.Fatalf("模型没解除也要解除受阻，免得每轮重问: %+v", tk)
 	}
 }
+
+func TestWaitsKeepPrivateTasksOutOfPrompts(t *testing.T) {
+	e := testEnv(t)
+	web, api := t.TempDir(), t.TempDir()
+	doing, done, private := store.Doing, store.Done, true
+	e.st.AddTask(web, "s0", store.Patch{Title: ptrS("保密的受阻任务"), Status: &doing, WaitNote: ptrS("等保密的接口"), Private: &private})
+	target, _ := e.st.AddTask(api, "s0", store.Patch{Title: ptrS("保密的接口改版"), Status: &done, Private: &private, Log: "保密的结果"})
+	waiting, _ := e.st.AddTask(web, "s0", store.Patch{Title: ptrS("公开的页面"), Status: &doing, WaitTask: &target})
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	writeTranscript(t, s, "s1", api, e.st.Now().Add(-5*time.Minute), "做接口")
+	s.tick(context.Background())
+	if len(*prompts) != 2 {
+		t.Fatalf("应整理一次、判断受阻一次，实际 %d 次", len(*prompts))
+	}
+	// 整理 api 自己的对话时本来就看得到 api 的任务，只查别的项目的
+	if strings.Contains((*prompts)[0], "保密的受阻任务") || strings.Contains((*prompts)[0], "等保密的接口") {
+		t.Fatalf("不公开的受阻任务不能列给别的会话: %s", (*prompts)[0])
+	}
+	if p := (*prompts)[1]; !strings.Contains(p, "公开的页面") || strings.Contains(p, "保密") {
+		t.Fatalf("判断公开任务时不能带上不公开任务的内容: %s", p)
+	}
+	if tk, _ := e.st.Task(waiting); tk.WaitTask != 0 {
+		t.Fatalf("应照常解除受阻: %+v", tk)
+	}
+}

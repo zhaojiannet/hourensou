@@ -49,14 +49,19 @@ func (s *summarizer) resolveWait(ctx context.Context, cfg config.Config, t, targ
 	if err != nil {
 		return err
 	}
-	wj, err := s.taskViews([]store.Task{target}, "", 5)
-	if err != nil {
-		return err
-	}
 	var b strings.Builder
 	writeHeader(&b, cfg, t.Project, s.e.st.Now())
 	fmt.Fprintf(&b, "受阻的任务（logs 是最近几条记录）：\n%s\n\n", tj)
-	fmt.Fprintf(&b, "它在等的任务（项目：%s）：\n%s\n", cfg.Name(target.Project), wj)
+	// 判断结果会写进受阻任务的进展，别人看得到，所以不能带上不公开、隐藏的任务的内容
+	if cfg.Excluded(target.Project) || target.Private && !t.Private {
+		fmt.Fprintf(&b, "它在等的任务不公开，只知道状态：%s\n", target.Status)
+	} else {
+		wj, err := s.taskViews([]store.Task{target}, "", 5)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "它在等的任务（项目：%s）：\n%s\n", cfg.Name(target.Project), wj)
+	}
 	var res summary
 	if err := askModel(ctx, s.run, cfg.SummarizeModel(), waitSystem, b.String(), summarySchema, &res); err != nil {
 		return fmt.Errorf("wait: %w", err)

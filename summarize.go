@@ -246,14 +246,15 @@ func (s *summarizer) chunk(ctx context.Context, cfg config.Config, c transcript.
 }
 
 // awaiting 列出各项目里受阻、只写了在等什么的任务。交接给别的会话、别的项目时，受阻那边整理时还没有接手的任务可关联，
-// 要靠接手的会话整理时认出来，见 awaited_by。这个会话自己的任务不列，它不会等自己
+// 要靠接手的会话整理时认出来，见 awaited_by。这个会话自己的任务不列，它不会等自己；不公开的也不列，
+// 免得模型把它的内容写进接手的公开任务
 func (s *summarizer) awaiting(cfg config.Config, session string) ([]store.Task, error) {
 	all, err := s.e.st.Tasks("")
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(all, func(t store.Task) bool {
-		return t.Status != store.Doing || t.WaitTask != 0 || t.WaitNote == "" || t.LastSession == session ||
+		return t.Status != store.Doing || t.WaitTask != 0 || t.WaitNote == "" || t.LastSession == session || t.Private ||
 			cfg.Excluded(t.Project) || s.skip(t.Project)
 	}), nil
 }
