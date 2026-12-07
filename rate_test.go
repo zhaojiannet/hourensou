@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhaojiannet/hourensou/internal/config"
 	"github.com/zhaojiannet/hourensou/internal/store"
 )
 
@@ -109,5 +110,38 @@ func TestSessionWorkGoesToNextLoggedTask(t *testing.T) {
 	near := func(x, want float64) bool { return math.Abs(x-want) < 0.01 }
 	if sw.tasks != 2 || !near(sw.minutes[a], 10) || !near(sw.minutes[b], 20) || !near(sw.prompts[a], 1) || !near(sw.prompts[b], 1) {
 		t.Fatalf("tasks=%d minutes=%v prompts=%v", sw.tasks, sw.minutes, sw.prompts)
+	}
+}
+
+func TestRateSkipsHiddenProjects(t *testing.T) {
+	e := testEnv(t)
+	if err := (config.Config{Port: config.DefaultPort, Exclude: []string{"/hidden"}}).Save(e.dataDir); err != nil {
+		t.Fatal(err)
+	}
+	done := store.Done
+	// 隐藏项目的任务更早完成、比一批的上限还多，也不能挡住后面的任务
+	for i := range rateBatch + 1 {
+		if _, err := e.st.AddTask("/hidden", "", store.Patch{Title: ptrS(fmt.Sprintf("隐藏 %d", i)), Status: &done}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shown, err := e.st.AddTask("/shown", "", store.Patch{Title: ptrS("显示的"), Status: &done})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prompt string
+	r := &rater{e: e, dir: t.TempDir(), countLines: func() error { return nil },
+		run: func(_ context.Context, _, _, p, _ string) ([]byte, error) {
+			prompt = p
+			return []byte(`{"items":[{"id":0,"level":2}]}`), nil
+		}}
+	if err := r.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "显示的") || strings.Contains(prompt, "隐藏") {
+		t.Fatalf("隐藏项目的任务不能交给模型: %s", prompt)
+	}
+	if w, _ := e.st.Workloads(); w[shown].Level != 2 {
+		t.Fatalf("显示的任务应定级: %+v", w[shown])
 	}
 }

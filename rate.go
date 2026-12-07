@@ -59,8 +59,13 @@ func (r *rater) tick(ctx context.Context) error {
 		return nil
 	}
 	todo, err := r.e.st.Unrated()
-	if err != nil || len(todo) == 0 {
+	if err != nil {
 		return err
+	}
+	// 先去掉隐藏项目的再截取一批，不然它们一直排在前面，后面的任务轮不到
+	todo = slices.DeleteFunc(todo, func(t store.Task) bool { return cfg.Excluded(t.Project) })
+	if len(todo) == 0 {
+		return nil
 	}
 	if err := r.countLines(); err != nil {
 		return err
