@@ -555,6 +555,7 @@ type Correction struct {
 	ID      int64
 	At      int64
 	Project string
+	Private bool // 任务现在是不是不公开
 	Before  string
 	After   string
 	Note    string
@@ -562,7 +563,7 @@ type Correction struct {
 
 // Corrections 返回最近 n 条用户改过后台整理结果的记录，新的在前；n 为负数时返回全部。
 func (s *Store) Corrections(n int) ([]Correction, error) {
-	rows, err := s.db.Query(`SELECT c.id, c.at, t.project, c.before, c.after, c.note FROM corrections c
+	rows, err := s.db.Query(`SELECT c.id, c.at, t.project, t.private, c.before, c.after, c.note FROM corrections c
 JOIN tasks t ON t.id = c.task_id ORDER BY c.at DESC, c.id DESC LIMIT ?`, n)
 	if err != nil {
 		return nil, err
@@ -571,7 +572,7 @@ JOIN tasks t ON t.id = c.task_id ORDER BY c.at DESC, c.id DESC LIMIT ?`, n)
 	var out []Correction
 	for rows.Next() {
 		var c Correction
-		if err := rows.Scan(&c.ID, &c.At, &c.Project, &c.Before, &c.After, &c.Note); err != nil {
+		if err := rows.Scan(&c.ID, &c.At, &c.Project, &c.Private, &c.Before, &c.After, &c.Note); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

@@ -402,8 +402,8 @@ func (s *summarizer) writeCorrections(b *strings.Builder, cfg config.Config) err
 	if err != nil {
 		return err
 	}
-	// 先去掉隐藏项目的再截取，不然它们会占掉名额
-	cs = slices.DeleteFunc(cs, func(c store.Correction) bool { return cfg.Excluded(c.Project) })
+	// 不公开的任务也去掉，免得模型把它的内容写进公开任务。先去掉再截取，不然它们会占掉名额
+	cs = slices.DeleteFunc(cs, func(c store.Correction) bool { return c.Private || cfg.Excluded(c.Project) })
 	if len(cs) == 0 {
 		return nil
 	}

@@ -281,14 +281,14 @@ func TestSummarizeSkipsExcludedKeepsClaudeReport(t *testing.T) {
 	}
 }
 
-// 在别的项目里整理时，也不能带上隐藏项目的纠正记录和提交；隐藏项目的纠正再多也不占名额
+// 在别的项目里整理时，也不能带上隐藏项目的纠正记录和提交、不公开任务的纠正记录；它们再多也不占名额
 func TestSummarizeLeavesOutHidden(t *testing.T) {
 	e := testEnv(t)
 	root, hidden := t.TempDir(), gitRepo(t)
 	gitRun(t, hidden, "commit", "-q", "--allow-empty", "-m", "fix: 隐藏项目的提交")
 	doing, planned := store.Doing, store.Planned
-	correct := func(project, note string) {
-		id, err := e.st.AddTask(project, "s0", store.Patch{Title: ptrS("任务"), Status: &doing, By: store.ByAuto})
+	correct := func(project, note string, private bool) {
+		id, err := e.st.AddTask(project, "s0", store.Patch{Title: ptrS("任务"), Status: &doing, Private: &private, By: store.ByAuto})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,9 +296,10 @@ func TestSummarizeLeavesOutHidden(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	correct(root, "公开的说明")
+	correct(root, "公开的说明", false)
 	for range correctionExamples {
-		correct(hidden, "隐藏的说明")
+		correct(hidden, "隐藏的说明", false)
+		correct(root, "不公开的说明", true)
 	}
 	chunk := transcript.Chunk{Items: []transcript.Item{{Kind: transcript.Edit, At: e.st.Now(), Text: filepath.Join(hidden, "a.txt")}}}
 	if cs := recentCommits(config.Config{}, chunk, root); !slices.ContainsFunc(cs, func(c commit) bool { return c.Subject == "fix: 隐藏项目的提交" }) {
@@ -315,8 +316,8 @@ func TestSummarizeLeavesOutHidden(t *testing.T) {
 	if err := s.writeCorrections(&b, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got := b.String(); strings.Contains(got, "隐藏的说明") || !strings.Contains(got, "公开的说明") {
-		t.Errorf("只应带上没隐藏的项目的纠正:\n%s", got)
+	if got := b.String(); strings.Contains(got, "隐藏的说明") || strings.Contains(got, "不公开的说明") || !strings.Contains(got, "：公开的说明") {
+		t.Errorf("只应带上没隐藏的项目里公开任务的纠正:\n%s", got)
 	}
 }
 
