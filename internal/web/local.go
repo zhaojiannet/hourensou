@@ -492,7 +492,7 @@ func (s *Server) deleteLabels(w http.ResponseWriter, r *http.Request, l *Lang) {
 	s.saveBack(w, r, l, cfg, "labels", "labels_deleted")
 }
 
-// deleteProject 只删隐藏的项目：显示的项目还在记录，删了马上又会长出来
+// deleteProject 只删隐藏的项目：删除不能恢复，也永远不再记录，显示中的项目要先隐藏才能删
 func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, l *Lang) {
 	cfg, ok := s.config(w)
 	if !ok {
@@ -508,6 +508,9 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, l *Lang) 
 		return
 	}
 	cfg.Exclude = slices.DeleteFunc(cfg.Exclude, func(x string) bool { return x == root })
+	if !slices.Contains(cfg.Deleted, root) {
+		cfg.Deleted = append(cfg.Deleted, root)
+	}
 	delete(cfg.Names, root)
 	s.saveBack(w, r, l, cfg, "projects", "project_deleted")
 }

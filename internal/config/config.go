@@ -32,8 +32,10 @@ var Langs = []string{"zh", "ja", "en"}
 const DefaultLang = "en"
 
 type Config struct {
-	Port    int               `json:"port"`
-	Exclude []string          `json:"exclude,omitempty"`
+	Port    int      `json:"port"`
+	Exclude []string `json:"exclude,omitempty"`
+	// Deleted 是在设置页彻底删除过的项目：设置页不再列出，也永远不再记录
+	Deleted []string          `json:"deleted,omitempty"`
 	Names   map[string]string `json:"names,omitempty"`
 	// SourceRenames 是在设置页给来源改过的名字：旧名 → 新名，新名为空表示删掉了。
 	// 后台整理按对话原话记，记成旧名的换成新名，删掉的不记
@@ -182,7 +184,10 @@ func (c *Config) Drop(name string) {
 	c.Rename(name, "")
 }
 
-func (c Config) Excluded(root string) bool { return slices.Contains(c.Exclude, root) }
+// Excluded 判断这个项目记不记录，隐藏的、删除过的都不记
+func (c Config) Excluded(root string) bool {
+	return slices.Contains(c.Exclude, root) || slices.Contains(c.Deleted, root)
+}
 
 // Name 返回项目显示名，没配置就用根目录的目录名。
 func (c Config) Name(root string) string {

@@ -247,7 +247,7 @@
     "visitor_n": "打开 {n} 次",
     "ua_other": "其他浏览器",
     "set_ok_project_deleted": "已彻底删除这个项目的全部记录。",
-    "set_delete_project_confirm": "确定彻底删除这个项目？它的任务、进展记录、反馈、会话和提交、推送、构建记录都会删掉，不能恢复。以后在这个目录里再用 Claude Code，会当成新项目重新记录。",
+    "set_delete_project_confirm": "确定彻底删除这个项目？它的任务、进展记录、反馈、会话和提交、推送、构建记录都会删掉，不能恢复。以后在这个目录里再用 Claude Code 也不会再记录。",
     "set_delete_project": "彻底删除",
     "set_ok_access": "已保存。端口、密码的改动一分钟内生效。",
     "conn_hint": "推送、构建次数用这台电脑上命令行工具的登录状态读取，hourensou 不另存令牌。",

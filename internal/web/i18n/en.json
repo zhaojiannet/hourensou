@@ -250,7 +250,7 @@
     "visitor_n_one": "1 visit",
     "ua_other": "Other browser",
     "set_ok_project_deleted": "All records of this project have been deleted.",
-    "set_delete_project_confirm": "Permanently delete this project? Its tasks, progress logs, feedback, sessions, and commit, push and build records will be deleted and cannot be restored. Using Claude Code in this folder again starts recording it as a new project.",
+    "set_delete_project_confirm": "Permanently delete this project? Its tasks, progress logs, feedback, sessions, and commit, push and build records will be deleted and cannot be restored. Using Claude Code in this folder again will never be recorded.",
     "set_delete_project": "Delete permanently",
     "set_ok_access": "Saved. Port and password changes take effect within a minute.",
     "conn_hint": "Push and build counts are read using the command-line tools' sign-in on this computer; hourensou stores no tokens.",

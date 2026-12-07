@@ -166,7 +166,7 @@ func TestSettingsSave(t *testing.T) {
 		t.Error("端口出错不该动项目设置")
 	}
 
-	// 只能删隐藏的项目，删完从名单和显示名里也去掉
+	// 只能删隐藏的项目，删完设置页不再列出，这个目录也永远不再记录
 	if _, err := f.st.AddTask("/w/acme-site", "", store.Patch{Title: ptr("要删的")}); err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +180,18 @@ func TestSettingsSave(t *testing.T) {
 		t.Errorf("项目的记录应删掉: %v", ps)
 	}
 	cfg, _ = config.Load(f.dir)
-	if cfg.Excluded("/w/acme-site") || cfg.Name("/w/acme-site") != "acme-site" || cfg.Port != 7979 {
-		t.Errorf("删完从隐藏名单和显示名里去掉，别的设置不动: %+v", cfg)
+	if slices.Contains(cfg.Exclude, "/w/acme-site") || !cfg.Excluded("/w/acme-site") || cfg.Name("/w/acme-site") != "acme-site" || cfg.Port != 7979 {
+		t.Errorf("删完移出隐藏名单和显示名、仍不记录，别的设置不动: %+v", cfg)
+	}
+	if _, body := f.do(t, "GET", "/zh/settings", nil, "pw"); strings.Contains(body, "/w/acme-site") {
+		t.Error("删除过的项目不该再列在设置页")
+	}
+	// 保存项目设置时表单里没有删除过的项目，不能把它放回来记录
+	if resp := f.post(t, "/zh/settings/projects", url.Values{"root": {"/w/hidden"}, "include:/w/hidden": {"on"}}, f.srv.URL); resp.StatusCode != 303 {
+		t.Fatalf("保存项目: %d", resp.StatusCode)
+	}
+	if cfg, _ := config.Load(f.dir); !cfg.Excluded("/w/acme-site") {
+		t.Error("保存项目设置后删除过的项目又开始记录了")
 	}
 }
 
