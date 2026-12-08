@@ -149,7 +149,17 @@ func refreshActivity(ctx context.Context, e *env, col *activity.Collector) {
 		log.Print(err)
 		return
 	}
-	roots = slices.DeleteFunc(roots, cfg.Excluded)
+	// 只在别的项目的会话里改过的仓库没有自己的任务和会话，advance 等它的构建也要靠这里拉
+	byTask, err := e.st.CommitRoots()
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	for _, rs := range byTask {
+		roots = append(roots, rs...)
+	}
+	slices.Sort(roots)
+	roots = slices.DeleteFunc(slices.Compact(roots), cfg.Excluded)
 	col.Refresh(ctx, roots, web.Monday(time.Now()))
 	if err := saveWorkers(e.dataDir, col.Workers()); err != nil {
 		log.Print(err)

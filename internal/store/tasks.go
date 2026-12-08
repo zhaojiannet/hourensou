@@ -500,6 +500,42 @@ func (p Patch) CommitList(project string) []CommitRef {
 	return out
 }
 
+// CommitRoots 返回各任务挂的提交所在的仓库，没记仓库的就在任务所在项目里，不列。
+func (s *Store) CommitRoots() (map[int64][]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT task_id, root FROM task_commits WHERE root != '' ORDER BY task_id, root`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][]string{}
+	for rows.Next() {
+		var id int64
+		var root string
+		if err := rows.Scan(&id, &root); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], root)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceCommit 把任务挂的提交 old 换成 next，仓库不变，改动行数重新算。next 已经挂着时只去掉 old。
+func (s *Store) ReplaceCommit(taskID int64, old, next string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO task_commits (task_id, sha, root) SELECT task_id, ?, root FROM task_commits WHERE task_id = ? AND sha = ?`,
+		next, taskID, old); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM task_commits WHERE task_id = ? AND sha = ?`, taskID, old); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // CommitRefs 返回任务挂的提交和各自所在的仓库，没记仓库的按任务所在项目算。
 func (s *Store) CommitRefs(taskID int64) ([]CommitRef, error) {
 	rows, err := s.db.Query(`SELECT c.sha, COALESCE(NULLIF(c.root, ''), t.project) FROM task_commits c JOIN tasks t ON t.id = c.task_id

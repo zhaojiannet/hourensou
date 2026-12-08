@@ -100,10 +100,10 @@ func (sn *snapshot) activityStats(l *Lang, root string) []stat {
 	return stats
 }
 
-// pulse 是页头上的汇总：按项目页列出的项目加起来，悬停看本周和最近一次。
+// pulse 是页头上的汇总：activityRoots 里的仓库加起来，悬停看本周和最近一次。
 func (sn *snapshot) pulse(l *Lang) []stat {
 	var sum []stat
-	for _, root := range sn.projects() {
+	for _, root := range sn.activityRoots() {
 		stats := sn.rawStats(l, root)
 		if stats == nil {
 			continue
@@ -194,7 +194,7 @@ func countIn(ts []time.Time, start, end time.Time) int {
 	return n
 }
 
-// rangePulse 是 [start, end) 这段时间所有项目合计的次数，简报页用。收集器还没跑完第一轮时返回 nil。
+// rangePulse 是 [start, end) 这段时间 activityRoots 里的仓库合计的次数，简报页用。收集器还没跑完第一轮时返回 nil。
 // 收集器只留本周一以后的提交时间，更早的周现查 git log；推送、构建有存档，按时间筛就行
 func (sn *snapshot) rangePulse(l *Lang, start, end time.Time) *statGroup {
 	if sn.act == nil {
@@ -204,7 +204,7 @@ func (sn *snapshot) rangePulse(l *Lang, start, end time.Time) *statGroup {
 	pushes := stat{Key: "pushes", Label: l.T("act_pushes")}
 	builds := stat{Key: "builds", Label: l.T("act_builds")}
 	seen := false
-	for _, root := range sn.projects() {
+	for _, root := range sn.activityRoots() {
 		p, ok := sn.act(root)
 		if !ok {
 			continue

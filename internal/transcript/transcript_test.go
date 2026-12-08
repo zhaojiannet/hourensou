@@ -88,3 +88,45 @@ func TestMeaningfulClaudeOnly(t *testing.T) {
 		t.Error("只有 Claude 汇报结果的段也要整理")
 	}
 }
+
+func TestIsGitWrite(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"git commit -m x":                       true,
+		"git -C site-a commit -q --amend":       true,
+		`git -C "/w/my site" push origin main`:  true,
+		"git -c user.name=x --no-pager commit":  true,
+		"for r in a b; do git -C $r push; done": true,
+		`git -c user.name="A B" commit -m x`:    true,
+		"git -C site-a log --oneline":           false,
+		"git merge-base main HEAD":              false,
+		"git log --grep commit":                 false,
+	} {
+		if got := isGitWrite(cmd); got != want {
+			t.Errorf("isGitWrite(%q) = %v", cmd, got)
+		}
+	}
+}
+
+func TestReadGitEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s3.jsonl")
+	os.WriteFile(path, []byte(`{"type":"assistant","sessionId":"s3","cwd":"/w","timestamp":"2026-12-02T01:00:00Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git commit -m a"}},{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"git push"}}]}}
+{"type":"user","sessionId":"s3","cwd":"/w","timestamp":"2026-12-02T01:00:09Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}
+`), 0o600)
+	c, off, err := Read(path, 0)
+	if err != nil || len(c.Runs) != 2 {
+		t.Fatalf("runs = %+v, %v", c.Runs, err)
+	}
+	if got := c.Runs[0].End.Sub(c.Runs[0].At).Seconds(); got != 9 || !c.Runs[1].End.IsZero() {
+		t.Fatalf("有结果的记结束时间，没结果的留空: %+v", c.Runs)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	f.WriteString(`{"type":"user","sessionId":"s3","cwd":"/w","timestamp":"2026-12-02T01:01:00Z","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}` + "\n")
+	next, _, err := Read(path, off, c.Running()...)
+	if err != nil || len(next.Runs) != 1 || next.Runs[0].End.Sub(next.Runs[0].At).Seconds() != 60 || len(next.Running()) != 0 {
+		t.Fatalf("上一段没跑完的命令，结果在这一段里: %+v, %v", next.Runs, err)
+	}
+}

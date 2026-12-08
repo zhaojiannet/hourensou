@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -39,12 +41,20 @@ type Item struct {
 	Text string
 }
 
+// Run 是一条写入 git 的命令的运行时间，还没读到结果时 End 为零值。
+type Run struct {
+	ID      string
+	At, End time.Time
+}
+
 type Chunk struct {
 	Session string
 	Cwd     string
 	// Headless 为真表示这是 claude -p 或 SDK 跑的会话，不是人在用
 	Headless bool
 	Items    []Item
+	// Runs 包括这段里的 git 命令和传给 Read 的 runs
+	Runs []Run
 }
 
 type line struct {
@@ -65,10 +75,12 @@ type line struct {
 }
 
 type block struct {
-	Type  string `json:"type"`
-	Text  string `json:"text"`
-	Name  string `json:"name"`
-	Input struct {
+	Type      string `json:"type"`
+	Text      string `json:"text"`
+	ID        string `json:"id"`
+	ToolUseID string `json:"tool_use_id"`
+	Name      string `json:"name"`
+	Input     struct {
 		FilePath     string `json:"file_path"`
 		NotebookPath string `json:"notebook_path"`
 		Command      string `json:"command"`
@@ -94,8 +106,8 @@ func FirstTime(path string) (time.Time, error) {
 }
 
 // Read 从 offset 读到文件里最后一个完整的行，返回抽出的内容和读到的位置。
-// 最后一行可能还在写，没有换行符的部分留到下次。
-func Read(path string, offset int64) (Chunk, int64, error) {
+// 最后一行可能还在写，没有换行符的部分留到下次。runs 是上一段留下的 git 命令，这一段里读到结果的会记上结束时间。
+func Read(path string, offset int64, runs ...Run) (Chunk, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Chunk{}, offset, err
@@ -104,7 +116,7 @@ func Read(path string, offset int64) (Chunk, int64, error) {
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return Chunk{}, offset, err
 	}
-	var c Chunk
+	c := Chunk{Runs: slices.Clone(runs)}
 	r := bufio.NewReaderSize(f, 1<<20)
 	pos := offset
 	for {
@@ -145,6 +157,7 @@ func parse(c *Chunk, b []byte) {
 	}
 	switch l.Type {
 	case "user":
+		c.finish(l.Message.Content, l.Timestamp)
 		if l.IsCompact || (l.IsMeta && l.Origin.Kind != "peer") {
 			return
 		}
@@ -178,9 +191,33 @@ func parse(c *Chunk, b []byte) {
 				add(Edit, bl.Input.NotebookPath)
 			case bl.Name == "Bash" && isGitWrite(bl.Input.Command):
 				add(Git, firstLines(bl.Input.Command, 3))
+				if bl.ID != "" {
+					c.Runs = append(c.Runs, Run{ID: bl.ID, At: l.Timestamp})
+				}
 			}
 		}
 	}
+}
+
+// 会话记录把工具结果写在 user 类型的行里，用这一行的时间当命令的结束时间
+func (c *Chunk) finish(raw json.RawMessage, at time.Time) {
+	var blocks []block
+	if len(c.Running()) == 0 || json.Unmarshal(raw, &blocks) != nil {
+		return
+	}
+	for _, b := range blocks {
+		if b.Type != "tool_result" {
+			continue
+		}
+		if i := slices.IndexFunc(c.Runs, func(r Run) bool { return r.ID == b.ToolUseID }); i >= 0 {
+			c.Runs[i].End = at
+		}
+	}
+}
+
+// Running 是还没读到结果的 git 命令。
+func (c Chunk) Running() []Run {
+	return slices.DeleteFunc(slices.Clone(c.Runs), func(r Run) bool { return !r.End.IsZero() })
 }
 
 // content 取用户消息里的文字：可能是字符串，也可能是块数组（带图片时），工具结果不算。
@@ -202,14 +239,10 @@ func content(raw json.RawMessage) string {
 	return strings.Join(parts, "\n")
 }
 
-func isGitWrite(cmd string) bool {
-	for _, w := range []string{"git commit", "git push", "git merge", "git rebase", "git cherry-pick", "git revert"} {
-		if strings.Contains(cmd, w) {
-			return true
-		}
-	}
-	return false
-}
+// git 和子命令之间可以有 -C 目录、-c 配置和别的全局选项
+var gitWrite = regexp.MustCompile(`\bgit(\s+-[Cc]\s+("[^"]*"|'[^']*'|[^\s"'])+|\s+--?[\w-]+(=("[^"]*"|'[^']*'|[^\s"'])+)?)*\s+(commit|push|merge|rebase|cherry-pick|revert)([^\w-]|$)`)
+
+func isGitWrite(cmd string) bool { return gitWrite.MatchString(cmd) }
 
 func firstLines(s string, n int) string {
 	lines := strings.SplitN(s, "\n", n+1)

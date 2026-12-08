@@ -23,7 +23,7 @@ import (
 func testSummarizer(t *testing.T, e *env, reply func(prompt string) (string, error)) (*summarizer, *[]string) {
 	t.Helper()
 	var prompts []string
-	s := &summarizer{e: e, dir: t.TempDir(), since: e.st.Now().Add(-time.Hour), retry: map[string]time.Time{},
+	s := &summarizer{e: e, dir: t.TempDir(), since: e.st.Now().Add(-time.Hour), retry: map[string]time.Time{}, runs: map[string][]transcript.Run{},
 		kick: make(chan struct{}, 1), now: map[string]bool{}, ended: map[string]bool{}, skip: func(string) bool { return false },
 		alive: func(proc.Info) bool { return true },
 		run: func(_ context.Context, _, _, prompt, _ string) ([]byte, error) {
@@ -536,5 +536,72 @@ func TestTaskViewsCarryChecks(t *testing.T) {
 	s.tick(context.Background())
 	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], `"result": "fail"`) || !strings.Contains((*prompts)[0], "拖到最后一格会弹回") {
 		t.Fatalf("整理时应让模型看到任务已有的检查结果: %v", *prompts)
+	}
+}
+
+// 用命令行改文件、提交的仓库没有编辑记录，只能按 git 命令运行的时间认
+func TestRecentCommitsFromGitCommand(t *testing.T) {
+	dir := paths.Clean(t.TempDir())
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	repo := func(name string, at time.Time) string {
+		r := filepath.Join(dir, name)
+		gitRun(t, dir, "init", "-q", "-b", "main", r)
+		t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("%d +0000", at.Unix()))
+		gitRun(t, r, "commit", "-q", "--allow-empty", "-m", name)
+		return r
+	}
+	root := repo("core", start.Add(-24*time.Hour))
+	repo("site-a", start.Add(5*time.Second))
+	repo("other-session", start.Add(5*time.Minute))
+	hidden := repo("hidden", start.Add(5*time.Second))
+	chunk := transcript.Chunk{Items: []transcript.Item{{Kind: transcript.Claude, At: start.Add(30 * time.Second), Text: "提交好了"}},
+		Runs: []transcript.Run{{ID: "t1", At: start.Add(300 * time.Millisecond), End: start.Add(20 * time.Second)}}}
+	cs := recentCommits(config.Config{Exclude: []string{hidden}}, chunk, root)
+	if len(cs) != 1 || cs[0].Subject != "site-a" || cs[0].Root != filepath.Join(dir, "site-a") {
+		t.Fatalf("只带上命令运行期间有新提交、没隐藏的仓库: %+v", cs)
+	}
+	chunk.Runs[0].End = time.Time{}
+	if cs := recentCommits(config.Config{}, chunk, root); len(cs) != 0 {
+		t.Fatalf("命令还没有结果，分不清之后的提交是谁做的，先不算: %+v", cs)
+	}
+	chunk.Runs = nil
+	if cs := recentCommits(config.Config{}, chunk, root); len(cs) != 0 {
+		t.Fatalf("没有 git 命令时不看旁边的仓库: %+v", cs)
+	}
+}
+
+// 用户发话 15 秒后就整理，这时 git 命令可能还没跑完：提交要等读到结果后的那段再列给模型
+func TestSummarizeCommitsOfUnfinishedCommand(t *testing.T) {
+	e := testEnv(t)
+	dir := paths.Clean(t.TempDir())
+	root, site := filepath.Join(dir, "core"), filepath.Join(dir, "site-b")
+	gitRun(t, dir, "init", "-q", "-b", "main", root)
+	gitRun(t, dir, "init", "-q", "-b", "main", site)
+	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
+	start := e.st.Now().Add(-20 * time.Minute).Truncate(time.Second)
+	path := writeTranscript(t, s, "s1", root, start, "把几个站都提交了")
+	read := func(line string) {
+		t.Helper()
+		if line != "" {
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.WriteString(line + "\n")
+			f.Close()
+		}
+		if err := s.file(context.Background(), config.Config{}, path, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(d time.Duration) string { return start.Add(d).UTC().Format(time.RFC3339) }
+	read(fmt.Sprintf(`{"type":"assistant","sessionId":"s1","cwd":%q,"timestamp":%q,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd ../site-b; git commit -m x"}}]}}`, root, at(time.Second)))
+	t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("%d +0000", start.Add(30*time.Second).Unix()))
+	gitRun(t, site, "commit", "-q", "--allow-empty", "-m", "feat: 命令跑完才有的提交")
+	read(fmt.Sprintf(`{"type":"user","sessionId":"s1","cwd":%q,"timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`, root, at(time.Minute)))
+	writeTranscript(t, s, "s1", root, start.Add(2*time.Minute), "claude:都提交好了")
+	read("")
+	if len(*prompts) != 2 || strings.Contains((*prompts)[0], "命令跑完才有的提交") || !strings.Contains((*prompts)[1], "命令跑完才有的提交") {
+		t.Fatalf("应在读到结果后的那段列出提交: %q", *prompts)
 	}
 }

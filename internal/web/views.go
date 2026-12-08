@@ -24,6 +24,8 @@ type snapshot struct {
 	unreplied map[int64]int
 	checks    map[int64][]store.Check
 	loads     map[int64]store.Workload
+	// 每个任务挂的提交所在的仓库
+	commitRoots map[int64][]string
 	// tr 是页面语言的译文，键是 store.TextKey(原文)；没开翻译时为空
 	tr map[string]string
 }
@@ -54,8 +56,12 @@ func (s *Server) snapshot(l *Lang) (*snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	commitRoots, err := s.st.CommitRoots()
+	if err != nil {
+		return nil, err
+	}
 	now := s.now()
-	sn := &snapshot{unreplied: unreplied, checks: checks, loads: loads, cfg: cfg, tasks: tasks, byID: map[int64]store.Task{}, now: now,
+	sn := &snapshot{unreplied: unreplied, checks: checks, loads: loads, commitRoots: commitRoots, cfg: cfg, tasks: tasks, byID: map[int64]store.Task{}, now: now,
 		today: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())}
 	if s.Activity != nil {
 		sn.act = s.Activity.Get
@@ -380,8 +386,22 @@ func (sn *snapshot) projectTasks() (open map[string][]store.Task, done map[strin
 	return open, done, roots
 }
 
-func (sn *snapshot) projects() []string {
-	_, _, roots := sn.projectTasks()
+// activityRoots 是合计次数时算上的仓库：按项目页列出的项目，加上这些任务挂的提交所在的其他仓库
+func (sn *snapshot) activityRoots() []string {
+	open, _, roots := sn.projectTasks()
+	add := func(ts []store.Task) {
+		for _, t := range ts {
+			for _, r := range sn.commitRoots[t.ID] {
+				if !slices.Contains(roots, r) && !sn.cfg.Excluded(r) {
+					roots = append(roots, r)
+				}
+			}
+		}
+	}
+	for _, ts := range open {
+		add(ts)
+	}
+	add(sn.doneRecent())
 	return roots
 }
 

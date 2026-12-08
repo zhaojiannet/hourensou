@@ -192,3 +192,15 @@ func TestSortTasksRecentFirst(t *testing.T) {
 		t.Errorf("先按状态分组，同组里最近改动的在前，同时改动的新建的在前: %v", got)
 	}
 }
+
+func TestActivityRootsIncludeCommitRepos(t *testing.T) {
+	sn := &snapshot{now: time.Now(), cfg: config.Config{Exclude: []string{"/w/hidden"}},
+		tasks: []store.Task{
+			{ID: 1, Project: "/w/core", Status: store.Doing},
+			{ID: 2, Project: "/w/core", Status: store.Doing, Private: true},
+		},
+		commitRoots: map[int64][]string{1: {"/w/core", "/w/hidden", "/w/site"}, 2: {"/w/secret"}}}
+	if got, want := sn.activityRoots(), []string{"/w/core", "/w/site"}; !slices.Equal(got, want) {
+		t.Errorf("算上公开任务挂了提交的其他仓库，隐藏的项目和不公开的任务不算: %v", got)
+	}
+}

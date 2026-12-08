@@ -45,6 +45,8 @@ type summarizer struct {
 	skip  func(dir string) bool
 	since time.Time
 	retry map[string]time.Time
+	// runs 是每个对话文件留给下一段的 git 命令：还没读到结果的，和已有结果但所在的段没整理的
+	runs map[string][]transcript.Run
 	// kick 让循环马上跑一轮，reviewNow 为真时这一轮不管钟点和今天复查过没有，都复查一遍
 	kick      chan struct{}
 	reviewNow atomic.Bool
@@ -119,7 +121,7 @@ func newSummarizer(e *env) (*summarizer, error) {
 			return nil, err
 		}
 	}
-	return &summarizer{e: e, dir: dir, run: runClaude, skip: scratch, since: since, retry: map[string]time.Time{},
+	return &summarizer{e: e, dir: dir, run: runClaude, skip: scratch, since: since, retry: map[string]time.Time{}, runs: map[string][]transcript.Run{},
 		kick: make(chan struct{}, 1), now: map[string]bool{}, ended: map[string]bool{}, alive: proc.Alive}, nil
 }
 
@@ -189,7 +191,7 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 	asked, end := s.takeNow(path)
 	idle := asked || end || now.Sub(fi.ModTime()) >= time.Duration(cfg.Idle())*time.Minute
 	if fi.Size() > off && idle && !now.Before(s.retry[path]) {
-		chunk, next, err := transcript.Read(path, off)
+		chunk, next, err := transcript.Read(path, off, s.runs[path]...)
 		if err != nil {
 			return err
 		}
@@ -200,10 +202,15 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 		if err := s.e.st.SetTranscriptOffset(path, next); err != nil {
 			return err
 		}
+		// 只有命令结果的一段不整理，跑完的命令也要留给下一段
+		if s.runs[path] = chunk.Runs; chunk.Meaningful() {
+			s.runs[path] = chunk.Running()
+		}
 	}
 	if !end {
 		return nil
 	}
+	delete(s.runs, path)
 	return s.closeSession(ctx, cfg, strings.TrimSuffix(filepath.Base(path), ".jsonl"))
 }
 
@@ -278,7 +285,8 @@ type commit struct {
 	Pushed  bool
 }
 
-// recentCommits 列出这段对话期间在相关仓库里的新提交：会话所在项目，加上改过文件的其他仓库，隐藏的项目不算。
+// recentCommits 列出这段对话期间在相关仓库里的新提交：会话所在项目，加上改过文件的其他仓库，
+// 再加上跟会话所在项目放在同一个目录下、在 git 命令运行期间有新提交的仓库。隐藏的项目不算。
 func recentCommits(cfg config.Config, c transcript.Chunk, root string) []commit {
 	roots := []string{root}
 	for _, it := range c.Items {
@@ -290,9 +298,45 @@ func recentCommits(cfg config.Config, c transcript.Chunk, root string) []commit 
 		}
 	}
 	since := c.Start().Add(-10 * time.Minute)
+	if len(c.Runs) > 0 && c.Runs[0].At.Before(since) {
+		since = c.Runs[0].At
+	}
 	var out []commit
 	for _, r := range roots {
 		out = append(out, gitCommits(r, since, 0)...)
+	}
+	return append(out, commandCommits(cfg, c, root, roots)...)
+}
+
+// commandCommits 按时间找 git 命令在 root 旁边的仓库里做的提交，skip 里的仓库不找。
+// 命令里的目录可能是循环变量（cd $r-site; git commit），从命令文字里认不出是哪个仓库
+func commandCommits(cfg config.Config, c transcript.Chunk, root string, skip []string) []commit {
+	// 还没有结果的命令不知道什么时候结束，之后的提交可能是别的会话做的，等读到结果的那段再找
+	runs := slices.DeleteFunc(slices.Clone(c.Runs), func(r transcript.Run) bool { return r.End.IsZero() })
+	if len(runs) == 0 {
+		return nil
+	}
+	dirs, err := filepath.Glob(filepath.Join(filepath.Dir(root), "*", ".git"))
+	if err != nil {
+		return nil
+	}
+	// git 的提交时间只到秒
+	since := runs[0].At.Truncate(time.Second)
+	seen := slices.Clone(skip)
+	var out []commit
+	for _, d := range dirs {
+		r, inGit := paths.ProjectRoot(filepath.Dir(d))
+		if !inGit || slices.Contains(seen, r) || cfg.Excluded(r) {
+			continue
+		}
+		seen = append(seen, r)
+		for _, cm := range gitCommits(r, since, 0) {
+			if slices.ContainsFunc(runs, func(r transcript.Run) bool {
+				return !cm.At.Before(r.At.Truncate(time.Second)) && !cm.At.After(r.End)
+			}) {
+				out = append(out, cm)
+			}
+		}
 	}
 	return out
 }
