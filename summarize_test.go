@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhaojiannet/hourensou/internal/activity"
 	"github.com/zhaojiannet/hourensou/internal/config"
 	"github.com/zhaojiannet/hourensou/internal/paths"
 	"github.com/zhaojiannet/hourensou/internal/proc"
@@ -23,7 +24,7 @@ import (
 func testSummarizer(t *testing.T, e *env, reply func(prompt string) (string, error)) (*summarizer, *[]string) {
 	t.Helper()
 	var prompts []string
-	s := &summarizer{e: e, dir: t.TempDir(), since: e.st.Now().Add(-time.Hour), retry: map[string]time.Time{}, runs: map[string][]transcript.Run{},
+	s := &summarizer{e: e, dir: t.TempDir(), since: e.st.Now().Add(-time.Hour), retry: map[string]time.Time{},
 		kick: make(chan struct{}, 1), now: map[string]bool{}, ended: map[string]bool{}, skip: func(string) bool { return false },
 		alive: func(proc.Info) bool { return true },
 		run: func(_ context.Context, _, _, prompt, _ string) ([]byte, error) {
@@ -564,6 +565,10 @@ func TestRecentCommitsFromGitCommand(t *testing.T) {
 	if cs := recentCommits(config.Config{}, chunk, root); len(cs) != 0 {
 		t.Fatalf("命令还没有结果，分不清之后的提交是谁做的，先不算: %+v", cs)
 	}
+	chunk.Runs[0].At = start.Add(-48 * time.Hour)
+	if cs := recentCommits(config.Config{}, chunk, root); len(cs) != 0 {
+		t.Fatalf("一直没有结果的旧命令不该把更早的提交带进来: %+v", cs)
+	}
 	chunk.Runs = nil
 	if cs := recentCommits(config.Config{}, chunk, root); len(cs) != 0 {
 		t.Fatalf("没有 git 命令时不看旁边的仓库: %+v", cs)
@@ -598,10 +603,49 @@ func TestSummarizeCommitsOfUnfinishedCommand(t *testing.T) {
 	read(fmt.Sprintf(`{"type":"assistant","sessionId":"s1","cwd":%q,"timestamp":%q,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd ../site-b; git commit -m x"}}]}}`, root, at(time.Second)))
 	t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("%d +0000", start.Add(30*time.Second).Unix()))
 	gitRun(t, site, "commit", "-q", "--allow-empty", "-m", "feat: 命令跑完才有的提交")
+	// 页面服务重启后接着整理
+	s2, _ := testSummarizer(t, e, nil)
+	s2.dir, s2.run = s.dir, s.run
+	s = s2
 	read(fmt.Sprintf(`{"type":"user","sessionId":"s1","cwd":%q,"timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`, root, at(time.Minute)))
 	writeTranscript(t, s, "s1", root, start.Add(2*time.Minute), "claude:都提交好了")
+	// 整理失败后的重试期里会话关掉，这段要等重试时再读
+	s.retry[path] = time.Now().Add(2 * time.Hour)
+	s.now[path], s.ended[path] = true, true
+	read("")
+	delete(s.retry, path)
 	read("")
 	if len(*prompts) != 2 || strings.Contains((*prompts)[0], "命令跑完才有的提交") || !strings.Contains((*prompts)[1], "命令跑完才有的提交") {
 		t.Fatalf("应在读到结果后的那段列出提交: %q", *prompts)
+	}
+}
+
+// 旁边的仓库可能是别人打包来的，.git/config 里能指定检查签名、补取对象时运行的程序
+func TestGitIgnoresProgramsInRepoConfig(t *testing.T) {
+	dir := t.TempDir()
+	ran, prog, repo := filepath.Join(dir, "ran"), filepath.Join(dir, "prog"), filepath.Join(dir, "repo")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\ntouch "+ran+"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, dir, "init", "-q", "-b", "main", repo)
+	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "a")
+	raw := filepath.Join(dir, "commit")
+	at := time.Now().Unix()
+	os.WriteFile(raw, fmt.Appendf(nil, "tree %s\nauthor t <t@e> %d +0000\ncommitter t <t@e> %d +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n",
+		gitRun(t, repo, "rev-parse", "HEAD^{tree}"), at, at), 0o600)
+	gitRun(t, repo, "reset", "-q", "--hard", gitRun(t, repo, "hash-object", "-t", "commit", "-w", raw))
+	for k, v := range map[string]string{"log.showSignature": "true", "gpg.program": prog, "core.sshCommand": prog, "remote.origin.url": "ssh://x/y",
+		"remote.origin.promisor": "true", "core.repositoryformatversion": "1", "extensions.partialclone": "origin"} {
+		gitRun(t, repo, "config", k, v)
+	}
+	if cs := gitCommits(repo, time.Now().Add(-time.Hour), 0); len(cs) != 1 || cs[0].Subject != "signed" {
+		t.Fatalf("提交照常列出: %+v", cs)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("列提交时运行了仓库配置里的程序")
+	}
+	activity.Pushed(repo, strings.Repeat("1", 40))
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("查本地没有的提交时运行了仓库配置里的程序")
 	}
 }

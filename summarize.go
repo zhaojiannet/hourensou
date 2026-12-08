@@ -45,8 +45,6 @@ type summarizer struct {
 	skip  func(dir string) bool
 	since time.Time
 	retry map[string]time.Time
-	// runs 是每个对话文件留给下一段的 git 命令：还没读到结果的，和已有结果但所在的段没整理的
-	runs map[string][]transcript.Run
 	// kick 让循环马上跑一轮，reviewNow 为真时这一轮不管钟点和今天复查过没有，都复查一遍
 	kick      chan struct{}
 	reviewNow atomic.Bool
@@ -121,7 +119,7 @@ func newSummarizer(e *env) (*summarizer, error) {
 			return nil, err
 		}
 	}
-	return &summarizer{e: e, dir: dir, run: runClaude, skip: scratch, since: since, retry: map[string]time.Time{}, runs: map[string][]transcript.Run{},
+	return &summarizer{e: e, dir: dir, run: runClaude, skip: scratch, since: since, retry: map[string]time.Time{},
 		kick: make(chan struct{}, 1), now: map[string]bool{}, ended: map[string]bool{}, alive: proc.Alive}, nil
 }
 
@@ -191,7 +189,11 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 	asked, end := s.takeNow(path)
 	idle := asked || end || now.Sub(fi.ModTime()) >= time.Duration(cfg.Idle())*time.Minute
 	if fi.Size() > off && idle && !now.Before(s.retry[path]) {
-		chunk, next, err := transcript.Read(path, off, s.runs[path]...)
+		runs, err := s.keptRuns(path)
+		if err != nil {
+			return err
+		}
+		chunk, next, err := transcript.Read(path, off, runs...)
 		if err != nil {
 			return err
 		}
@@ -203,15 +205,48 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 			return err
 		}
 		// 只有命令结果的一段不整理，跑完的命令也要留给下一段
-		if s.runs[path] = chunk.Runs; chunk.Meaningful() {
-			s.runs[path] = chunk.Running()
+		keep := chunk.Runs
+		if chunk.Meaningful() {
+			keep = chunk.Running()
+		}
+		if end {
+			keep = nil
+		}
+		if len(runs) > 0 || len(keep) > 0 {
+			if err := s.keepRuns(path, keep); err != nil {
+				return err
+			}
 		}
 	}
 	if !end {
 		return nil
 	}
-	delete(s.runs, path)
 	return s.closeSession(ctx, cfg, strings.TrimSuffix(filepath.Base(path), ".jsonl"))
+}
+
+// metaRuns 加上对话文件的路径，存留给下一段的 git 命令：还没读到结果的，和已有结果但所在的段没整理的。
+// 读取位置存在数据库里，这些也要存，页面服务重启后才对得上
+const metaRuns = "git_runs "
+
+func (s *summarizer) keptRuns(path string) ([]transcript.Run, error) {
+	v, err := s.e.st.Meta(metaRuns + path)
+	if err != nil || v == "" {
+		return nil, err
+	}
+	var runs []transcript.Run
+	err = json.Unmarshal([]byte(v), &runs)
+	return runs, err
+}
+
+func (s *summarizer) keepRuns(path string, runs []transcript.Run) error {
+	if len(runs) == 0 {
+		return s.e.st.SetMeta(metaRuns+path, "")
+	}
+	b, err := json.Marshal(runs)
+	if err != nil {
+		return err
+	}
+	return s.e.st.SetMeta(metaRuns+path, string(b))
 }
 
 func (s *summarizer) chunk(ctx context.Context, cfg config.Config, c transcript.Chunk) error {
@@ -298,8 +333,10 @@ func recentCommits(cfg config.Config, c transcript.Chunk, root string) []commit 
 		}
 	}
 	since := c.Start().Add(-10 * time.Minute)
-	if len(c.Runs) > 0 && c.Runs[0].At.Before(since) {
-		since = c.Runs[0].At
+	for _, r := range c.Runs {
+		if !r.End.IsZero() && r.At.Before(since) {
+			since = r.At
+		}
 	}
 	var out []commit
 	for _, r := range roots {
@@ -343,16 +380,16 @@ func commandCommits(cfg config.Config, c transcript.Chunk, root string, skip []s
 
 // gitCommits 列出仓库当前分支上 since 之后的提交，带推送状态；limit 为 0 表示不限条数。不是 git 仓库时返回空。
 func gitCommits(root string, since time.Time, limit int) []commit {
-	args := []string{"-C", root, "log", "--since=@" + strconv.FormatInt(since.Unix(), 10), "--format=%h%x09%ct%x09%s"}
+	args := []string{"log", "--since=@" + strconv.FormatInt(since.Unix(), 10), "--format=%h%x09%ct%x09%s"}
 	if limit > 0 {
 		args = append(args, "-n", strconv.Itoa(limit))
 	}
-	b, err := exec.Command("git", args...).Output()
+	lines, err := activity.Git(root, args...)
 	if err != nil {
 		return nil
 	}
 	var out []commit
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+	for _, line := range strings.Split(lines, "\n") {
 		f := strings.SplitN(line, "\t", 3)
 		if len(f) != 3 {
 			continue
