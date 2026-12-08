@@ -52,8 +52,12 @@ func Successor(root, sha string) (next string, undone bool) {
 	if !hexSHA.MatchString(sha) {
 		return "", false
 	}
-	if next = sameAuthored(root, sha); next != "" {
-		return next, false
+	same, near := sameAuthored(root, sha, "--branches", "--remotes")
+	if same != "" {
+		return same, false
+	}
+	if len(near) > 0 {
+		return near[len(near)-1], false
 	}
 	out, err := Git(root, "reflog", "show", "--all", "--format=%H %gD")
 	if err != nil {
@@ -101,17 +105,58 @@ func Successor(root, sha string) (next string, undone bool) {
 	return "", undone
 }
 
-// sameAuthored 在各分支上找作者、作者时间跟 sha 相同的提交。同一秒有几个时取标题也相同的，没有就取最早的。
-func sameAuthored(root, sha string) string {
+// PushedCopy 给还在本地分支上、没推送的提交找远程分支上改写后的那个，找不到时返回空。
+// 改写历史前留了备份分支、或别的 worktree 还停在旧提交上时，旧提交一直在分支上，Pushed 不会返回 ErrRewritten。
+// 同一秒里可能做了几个提交，标题或改动内容也要相同才算。
+func PushedCopy(root, sha string) string {
+	if !hexSHA.MatchString(sha) || awaitsPush(root, sha) {
+		return ""
+	}
+	same, near := sameAuthored(root, sha, "--remotes")
+	if same != "" {
+		return same
+	}
+	if i := slices.IndexFunc(near, func(c string) bool { return samePatch(root, sha, c) }); i >= 0 {
+		return near[i]
+	}
+	return ""
+}
+
+// awaitsPush 看包含 sha 的本地分支里有没有推送过的（远程有同名分支）：有就还会再推，sha 要等那次推送，
+// 远程上跟它相同的可能是 cherry-pick 到别处的，也可能是改写前的。
+// 不看上游设置：从 origin/main 建的功能分支，上游默认就是 origin/main，但它不会推到那里。
+func awaitsPush(root, sha string) bool {
+	heads, err := Git(root, "for-each-ref", "--contains", sha, "--format=%(refname:lstrip=2)", "refs/heads")
+	if err != nil {
+		return false
+	}
+	remotes, err := Git(root, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes")
+	if err != nil {
+		return false
+	}
+	pushed := strings.Split(remotes, "\n")
+	return slices.ContainsFunc(strings.Split(heads, "\n"), func(b string) bool { return b != "" && slices.Contains(pushed, b) })
+}
+
+// samePatch 看两个提交的改动内容是否相同，空提交不算。
+func samePatch(root, a, b string) bool {
+	if files, err := Git(root, "diff-tree", "-r", "--root", "--no-commit-id", "--name-only", a); err != nil || files == "" {
+		return false
+	}
+	out, err := Git(root, "rev-list", "--cherry-mark", a+"..."+b, "--not", a+"^@", b+"^@")
+	return err == nil && strings.HasPrefix(out, "=")
+}
+
+// sameAuthored 在 refs 指定的分支上找作者、作者时间跟 sha 相同的提交：same 的标题也相同；没有 same 时，near 是其余的，从新到旧排。
+func sameAuthored(root, sha string, refs ...string) (same string, near []string) {
 	out, err := Git(root, "show", "-s", "--format=%ct%x09%at %ae%x09%s", sha)
 	old := strings.SplitN(out, "\t", 3)
 	if err != nil || len(old) != 3 {
-		return ""
+		return "", nil
 	}
-	if out, err = Git(root, "log", "--branches", "--remotes", "--since=@"+old[0], "--format=%h%x09%at %ae%x09%s"); err != nil {
-		return ""
+	if out, err = Git(root, append([]string{"log", "--since=@" + old[0], "--format=%h%x09%at %ae%x09%s"}, refs...)...); err != nil {
+		return "", nil
 	}
-	var found string
 	for _, line := range strings.Split(out, "\n") {
 		// sha 之前的提交不是它改写来的
 		f := strings.SplitN(line, "\t", 3)
@@ -119,11 +164,11 @@ func sameAuthored(root, sha string) string {
 			continue
 		}
 		if f[2] == old[2] {
-			return f[0]
+			return f[0], nil
 		}
-		found = f[0]
+		near = append(near, f[0])
 	}
-	return found
+	return "", near
 }
 
 // InAny 看 sha 是否包含在 heads 里的任何一个提交中，本机没有的 head 不算。

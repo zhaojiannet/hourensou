@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,9 +53,9 @@ func unpushedOf(st *store.Store, commits []store.CommitRef) ([]string, error) {
 	return nil, unknown
 }
 
-// followRewritten 把已被改写掉的提交换成改写后的，undone 是撤回了还没重新提交的。找不到改写后的提交时留着原来的。
+// followRewritten 把已被改写掉的提交换成改写后的；旧提交还在本地分支上时，只换成已经推送了的。undone 是撤回了还没重新提交的。找不到改写后的提交时留着原来的。
 func followRewritten(commits []store.CommitRef) (out []store.CommitRef, undone []string) {
-	out = slices.Clone(commits)
+	out = followPushed(commits)
 	for i, c := range out {
 		if _, err := activity.Pushed(c.Root, c.SHA); !errors.Is(err, activity.ErrRewritten) {
 			continue
@@ -67,6 +68,28 @@ func followRewritten(commits []store.CommitRef) (out []store.CommitRef, undone [
 		}
 	}
 	return out, undone
+}
+
+func followPushed(commits []store.CommitRef) []store.CommitRef {
+	out := slices.Clone(commits)
+	for i, c := range out {
+		if ok, err := activity.Pushed(c.Root, c.SHA); err == nil && !ok {
+			out[i].SHA = cmp.Or(activity.PushedCopy(c.Root, c.SHA), c.SHA)
+		}
+	}
+	return out
+}
+
+// saveRewritten 把换好的提交存进任务：旧提交会被 git 清理掉，远程分支也会删掉，那时就找不到对应的新提交了。
+func saveRewritten(st *store.Store, id int64, old, next []store.CommitRef) error {
+	for i, c := range next {
+		if c.SHA != old[i].SHA {
+			if err := st.ReplaceCommit(id, old[i].SHA, c.SHA); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // everPushed 看提交是否推送过，按存下来的推送记录算：远程分支合并后删掉了，Pushed 就查不到了。
@@ -171,6 +194,14 @@ func reopenUnpushed(st *store.Store) {
 		if un, err := unpushedOf(st, commits); err != nil || len(un) == 0 {
 			continue
 		}
+		next := followPushed(commits)
+		if err := saveRewritten(st, t.ID, commits, next); err != nil {
+			log.Printf("task #%d: %v", t.ID, err)
+			continue
+		}
+		if un, err := unpushedOf(st, next); err != nil || len(un) == 0 {
+			continue
+		}
 		doing, stage, auto := store.Doing, store.Push, true
 		if err := st.UpdateTask(t.ID, "", store.Patch{Status: &doing, Stage: &stage, AutoDone: &auto,
 			Log: "有提交还没推送"}); err != nil {
@@ -186,13 +217,8 @@ func advanceTask(st *store.Store, col *activity.Collector, t store.Task) error {
 	}
 	old := commits
 	commits, undone := followRewritten(old)
-	// 换好的要存下来：旧提交以后会被 git 清理掉，那时就找不到对应的新提交了
-	for i, c := range commits {
-		if c.SHA != old[i].SHA {
-			if err := st.ReplaceCommit(t.ID, old[i].SHA, c.SHA); err != nil {
-				return err
-			}
-		}
+	if err := saveRewritten(st, t.ID, old, commits); err != nil {
+		return err
 	}
 	if len(undone) > 0 {
 		return setStage(st, t, store.Push)

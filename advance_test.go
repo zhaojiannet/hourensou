@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -428,5 +429,127 @@ func TestRebaseKeepsCommitsApart(t *testing.T) {
 		if got := gitRun(t, root, "log", "-1", "--format=%s", refs[0].SHA); got != name || gitRun(t, root, "branch", "--contains", refs[0].SHA) == "" {
 			t.Fatalf("%s 的任务应挂变基后的 %s，现在是 %s", name, name, got)
 		}
+	}
+}
+
+// 改写历史前留了备份分支：旧提交还在本地分支上，但改写后的已经推送
+func TestAutoDoneWhenBackupBranchKeepsOldCommit(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	gitRun(t, root, "push", "-q", "origin", "main")
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "f")
+	old := gitRun(t, root, "rev-parse", "HEAD")
+	id, _ := markDone(t, e, root, old)
+	gitRun(t, root, "branch", "backup")
+	t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("%d +0000", time.Now().Add(time.Minute).Unix()))
+	gitRun(t, root, "commit", "-q", "--amend", "--allow-empty", "--no-edit")
+	next := gitRun(t, root, "rev-parse", "HEAD")
+	col := &activity.Collector{}
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push {
+		t.Fatalf("改写后的提交还没推送，不该完成: %+v", task)
+	}
+	gitRun(t, root, "push", "-q", "origin", "main")
+	// 不经过 advance 换提交、直接标了完成的，也不该被改回待推送
+	done := store.Done
+	direct, err := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("直接标完成"), Status: &done, Commits: []string{old}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Done {
+		t.Fatalf("改写后的提交推送了应完成，不能被备份分支卡住: %+v", task)
+	}
+	if refs, err := e.st.CommitRefs(id); err != nil || len(refs) != 1 || !strings.HasPrefix(next, refs[0].SHA) {
+		t.Fatalf("任务应改挂改写后的提交 %s: %+v %v", next, refs, err)
+	}
+	if logs, _ := e.st.Logs(direct); hasLog(logs, store.Doing, "有提交还没推送") {
+		t.Fatalf("已推送的不该改回待推送: %+v", logs)
+	}
+	// 远程分支以后会删掉，到时就找不到推送了的那个，所以直接标完成的也要换
+	if refs, err := e.st.CommitRefs(direct); err != nil || len(refs) != 1 || !strings.HasPrefix(next, refs[0].SHA) {
+		t.Fatalf("直接标完成的也应改挂 %s: %+v %v", next, refs, err)
+	}
+}
+
+// 改写时标题也改了，靠改动内容认出是同一个提交
+func TestAutoDoneWhenBackedUpCommitReworded(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	gitRun(t, root, "push", "-q", "origin", "main")
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("f\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", "f.txt")
+	gitRun(t, root, "commit", "-q", "-m", "f")
+	id, _ := markDone(t, e, root, gitRun(t, root, "rev-parse", "HEAD"))
+	gitRun(t, root, "branch", "backup")
+	gitRun(t, root, "commit", "-q", "--amend", "-m", "新标题")
+	gitRun(t, root, "push", "-q", "origin", "main")
+	advance(e.st, &activity.Collector{})
+	if task, _ := e.st.Task(id); task.Status != store.Done {
+		t.Fatalf("改了标题的提交推送了应完成: %+v", task)
+	}
+}
+
+// main 上的提交 cherry-pick 到 feature 先推送了：main 还会推送，任务要等 main 上的那个
+func TestCherryPickedCopyDoesNotReplaceCommitAwaitingPush(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	gitRun(t, root, "push", "-q", "origin", "main")
+	gitRun(t, root, "branch", "feature")
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "x")
+	sha := gitRun(t, root, "rev-parse", "HEAD")
+	id, _ := markDone(t, e, root, sha)
+	gitRun(t, root, "switch", "-q", "feature")
+	t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("%d +0000", time.Now().Add(time.Minute).Unix()))
+	gitRun(t, root, "cherry-pick", "--allow-empty", sha)
+	gitRun(t, root, "push", "-q", "origin", "feature")
+	advance(e.st, &activity.Collector{})
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push {
+		t.Fatalf("main 还没推送，不该完成: %+v", task)
+	}
+	if refs, err := e.st.CommitRefs(id); err != nil || len(refs) != 1 || refs[0].SHA != sha {
+		t.Fatalf("任务应还挂 main 上的 %s: %+v %v", sha, refs, err)
+	}
+}
+
+// 推送之后在本地改写、还没强制推送：新旧提交的提交时间可能相同，远程上的旧提交不能算新提交推送了
+func TestRewrittenCommitNotMatchedToItsPushedOldVersion(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	at := fmt.Sprintf("%d +0000", time.Now().Unix())
+	t.Setenv("GIT_AUTHOR_DATE", at)
+	t.Setenv("GIT_COMMITTER_DATE", at)
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "v")
+	gitRun(t, root, "push", "-q", "origin", "main")
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("f\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", "f.txt")
+	gitRun(t, root, "commit", "-q", "--amend", "--no-edit")
+	id, msg := markDone(t, e, root, gitRun(t, root, "rev-parse", "HEAD"))
+	advance(e.st, &activity.Collector{})
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push || !strings.Contains(msg, "not pushed") {
+		t.Fatalf("改写后的还没推送，不该完成: %+v %q", task, msg)
+	}
+}
+
+// 同一秒里做的两个提交作者和作者时间都相同，推送了一个不能把另一个也算成推送了
+func TestUnpushedCommitNotMatchedToPushedSibling(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	at := fmt.Sprintf("%d +0000", time.Now().Unix())
+	t.Setenv("GIT_AUTHOR_DATE", at)
+	t.Setenv("GIT_COMMITTER_DATE", at)
+	gitRun(t, root, "switch", "-q", "-c", "waiting")
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "f1")
+	id, _ := markDone(t, e, root, gitRun(t, root, "rev-parse", "HEAD"))
+	gitRun(t, root, "switch", "-q", "main")
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "f2")
+	gitRun(t, root, "push", "-q", "origin", "main")
+	advance(e.st, &activity.Collector{})
+	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push {
+		t.Fatalf("f1 还没推送，不该完成: %+v", task)
 	}
 }
