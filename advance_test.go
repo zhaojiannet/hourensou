@@ -308,6 +308,9 @@ func TestAutoDoneAfterCommitRewritten(t *testing.T) {
 			t.Fatalf("改写后的提交还没推送，不该完成: %+v", task)
 		}
 	}
+	if refs, _ := e.st.CommitRefs(both); len(refs) != 1 {
+		t.Fatalf("改写后的提交已经挂着，不该再用短提交号挂一遍: %+v", refs)
+	}
 	gitRun(t, root, "push", "-q", "origin", "main")
 	advance(e.st, col)
 	for _, id := range ids {
@@ -343,15 +346,17 @@ func TestAutoDoneFollowsRewrittenBranch(t *testing.T) {
 	}
 	gitRun(t, wt, "reset", "-q", "--soft", "HEAD~1")
 	check(store.Doing, "撤回提交、还没重新提交，不该完成")
+	// 重新提交的作者时间跟原来不同，只能从引用日志里找；发现之前又有了无关的新提交
+	t.Setenv("GIT_AUTHOR_DATE", fmt.Sprintf("%d +0000", time.Now().Add(time.Minute).Unix()))
 	gitRun(t, wt, "commit", "-q", "--allow-empty", "-m", "f2")
 	next := gitRun(t, wt, "rev-parse", "HEAD")
+	gitRun(t, wt, "commit", "-q", "--allow-empty", "-m", "无关的新提交")
 	check(store.Doing, "改写后的提交还没推送，不该完成")
 	refs, err := e.st.CommitRefs(id)
 	if err != nil || len(refs) != 1 || !strings.HasPrefix(next, refs[0].SHA) || refs[0].Root != root {
 		t.Fatalf("任务应改挂改写后的提交 %s: %+v %v", next, refs, err)
 	}
-	gitRun(t, wt, "push", "-q", "origin", "feature")
-	gitRun(t, wt, "commit", "-q", "--allow-empty", "-m", "无关的新提交")
+	gitRun(t, wt, "push", "-q", "origin", next+":refs/heads/feature")
 	check(store.Done, "改写后的提交推送了就完成，不等之后的新提交")
 }
 
@@ -374,5 +379,54 @@ func TestDoneStaysAfterRemoteBranchDeleted(t *testing.T) {
 	advance(e.st, col)
 	if task, _ := e.st.Task(id); task.Status != store.Done {
 		t.Fatalf("推送过的不该改回待推送: %+v", task)
+	}
+	late, msg := markDone(t, e, root, gitRun(t, root, "rev-parse", "--short", "HEAD"))
+	if task, _ := e.st.Task(late); task.Status != store.Done || msg != "" {
+		t.Fatalf("推送过、远程分支已删，标完成应直接完成: %+v %q", task, msg)
+	}
+}
+
+// 提交挪到别的分支：原分支退回去了，但内容已经在新分支上推送
+func TestAutoDoneAfterCommitMovedToBranch(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	gitRun(t, root, "push", "-q", "origin", "main")
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "f")
+	sha := gitRun(t, root, "rev-parse", "HEAD")
+	id, _ := markDone(t, e, root, sha)
+	gitRun(t, root, "reset", "-q", "--hard", "HEAD~1")
+	gitRun(t, root, "switch", "-q", "-c", "feature")
+	t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("%d +0000", time.Now().Add(time.Minute).Unix()))
+	gitRun(t, root, "cherry-pick", "--allow-empty", sha)
+	gitRun(t, root, "push", "-q", "origin", "feature")
+	advance(e.st, &activity.Collector{})
+	if task, _ := e.st.Task(id); task.Status != store.Done {
+		t.Fatalf("挪到 feature 的提交推送了应完成: %+v", task)
+	}
+}
+
+// 变基后每个任务还挂着自己的提交，不能都换成分支上最新的那个
+func TestRebaseKeepsCommitsApart(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	gitRun(t, root, "switch", "-q", "-c", "feature")
+	ids := map[string]int64{}
+	for _, name := range []string{"f1", "f2"} {
+		gitRun(t, root, "commit", "-q", "--allow-empty", "-m", name)
+		ids[name], _ = markDone(t, e, root, gitRun(t, root, "rev-parse", "HEAD"))
+	}
+	gitRun(t, root, "switch", "-q", "main")
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "b")
+	gitRun(t, root, "switch", "-q", "feature")
+	gitRun(t, root, "rebase", "-q", "--keep-empty", "main")
+	advance(e.st, &activity.Collector{})
+	for name, id := range ids {
+		refs, err := e.st.CommitRefs(id)
+		if err != nil || len(refs) != 1 {
+			t.Fatalf("%s: %+v %v", name, refs, err)
+		}
+		if got := gitRun(t, root, "log", "-1", "--format=%s", refs[0].SHA); got != name || gitRun(t, root, "branch", "--contains", refs[0].SHA) == "" {
+			t.Fatalf("%s 的任务应挂变基后的 %s，现在是 %s", name, name, got)
+		}
 	}
 }

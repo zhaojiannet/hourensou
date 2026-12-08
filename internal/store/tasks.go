@@ -519,15 +519,16 @@ func (s *Store) CommitRoots() (map[int64][]string, error) {
 	return out, rows.Err()
 }
 
-// ReplaceCommit 把任务挂的提交 old 换成 next，仓库不变，改动行数重新算。next 已经挂着时只去掉 old。
+// ReplaceCommit 把任务挂的提交 old 换成 next，仓库不变，改动行数重新算。next 已经挂着时（提交号长短可能不同）只去掉 old。
 func (s *Store) ReplaceCommit(taskID int64, old, next string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO task_commits (task_id, sha, root) SELECT task_id, ?, root FROM task_commits WHERE task_id = ? AND sha = ?`,
-		next, taskID, old); err != nil {
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO task_commits (task_id, sha, root) SELECT task_id, :next, root FROM task_commits c WHERE task_id = :id AND sha = :old
+AND NOT EXISTS (SELECT 1 FROM task_commits o WHERE o.task_id = c.task_id AND o.sha != c.sha AND (o.sha LIKE :next || '%' OR :next LIKE o.sha || '%'))`,
+		sql.Named("next", next), sql.Named("id", taskID), sql.Named("old", old)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM task_commits WHERE task_id = ? AND sha = ?`, taskID, old); err != nil {

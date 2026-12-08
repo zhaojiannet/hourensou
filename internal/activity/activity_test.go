@@ -107,6 +107,13 @@ func TestCommitLines(t *testing.T) {
 	if _, err := os.Stat(out); err == nil {
 		t.Fatal("不能被 git 当成参数执行")
 	}
+	blob := run(t, repo, "rev-parse", a+":a.go")
+	if err := os.Remove(filepath.Join(repo, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CommitLines(repo, a); !errors.Is(err, ErrNoContent) {
+		t.Fatalf("提交在、文件内容不在本机，以后还能再算: %v", err)
+	}
 }
 
 func TestNumstatLinesSkipsGeneratedAndHalvesDeletes(t *testing.T) {

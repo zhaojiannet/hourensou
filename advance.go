@@ -34,7 +34,7 @@ func loadWorkers(dataDir string) map[string]string {
 
 // unpushedOf 返回还没推送的提交，每个提交在它自己的仓库里查。判断不了（没有远程仓库、找不到提交、提交已被改写掉）时返回错误，调用方都按已上线处理，不让任务一直卡在等待。
 // 只要有一个确定没推送就不报错：改写前后的提交可能挂在同一个任务上，要等新的那个推送
-func unpushedOf(commits []store.CommitRef) ([]string, error) {
+func unpushedOf(st *store.Store, commits []store.CommitRef) ([]string, error) {
 	var out []string
 	var unknown error
 	for _, c := range commits {
@@ -42,7 +42,7 @@ func unpushedOf(commits []store.CommitRef) ([]string, error) {
 		switch {
 		case err != nil:
 			unknown = err
-		case !ok:
+		case !ok && !everPushed(st, c):
 			out = append(out, c.SHA)
 		}
 	}
@@ -76,7 +76,7 @@ func everPushed(st *store.Store, c store.CommitRef) bool {
 		log.Print(err)
 		return false
 	}
-	return slices.ContainsFunc(heads, func(h string) bool { return activity.Contains(c.Root, c.SHA, h) })
+	return activity.InAny(c.Root, c.SHA, heads)
 }
 
 // byRoot 把提交按所在仓库分组，仓库按第一次出现的顺序排。
@@ -112,7 +112,7 @@ func (e *env) holdDone(commits []store.CommitRef, p *store.Patch) string {
 	commits, unpushed := followRewritten(commits)
 	if len(unpushed) == 0 {
 		var err error
-		if unpushed, err = unpushedOf(commits); err != nil {
+		if unpushed, err = unpushedOf(e.st, commits); err != nil {
 			return ""
 		}
 	}
@@ -168,11 +168,7 @@ func reopenUnpushed(st *store.Store) {
 		if err != nil || len(commits) == 0 {
 			continue
 		}
-		if un, err := unpushedOf(commits); err != nil || len(un) == 0 {
-			continue
-		}
-		commits = slices.DeleteFunc(commits, func(c store.CommitRef) bool { return everPushed(st, c) })
-		if un, err := unpushedOf(commits); err != nil || len(un) == 0 {
+		if un, err := unpushedOf(st, commits); err != nil || len(un) == 0 {
 			continue
 		}
 		doing, stage, auto := store.Doing, store.Push, true
@@ -190,7 +186,7 @@ func advanceTask(st *store.Store, col *activity.Collector, t store.Task) error {
 	}
 	old := commits
 	commits, undone := followRewritten(old)
-	// 换好的要存下来：分支之后还会有跟这个任务无关的新提交，下次再找就会等到那些提交上
+	// 换好的要存下来：旧提交以后会被 git 清理掉，那时就找不到对应的新提交了
 	for i, c := range commits {
 		if c.SHA != old[i].SHA {
 			if err := st.ReplaceCommit(t.ID, old[i].SHA, c.SHA); err != nil {
@@ -201,7 +197,7 @@ func advanceTask(st *store.Store, col *activity.Collector, t store.Task) error {
 	if len(undone) > 0 {
 		return setStage(st, t, store.Push)
 	}
-	un, err := unpushedOf(commits)
+	un, err := unpushedOf(st, commits)
 	if err != nil {
 		return finish(st, t, 0, "判断不了提交有没有推送："+err.Error())
 	}

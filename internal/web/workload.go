@@ -1,8 +1,10 @@
 package web
 
 import (
+	"errors"
 	"slices"
 
+	"github.com/zhaojiannet/hourensou/internal/activity"
 	"github.com/zhaojiannet/hourensou/internal/store"
 )
 
@@ -15,7 +17,7 @@ func (s *Server) CountLines() error {
 	return s.countCommitLines(tasks)
 }
 
-// countCommitLines 给还没统计的提交算改动行数，结果存进库里，每个提交只算一次。
+// countCommitLines 给还没统计的提交算改动行数，结果存进库里，存过的不重算；本机缺文件内容的（activity.ErrNoContent）不存，下次再算。
 // 先在提交记下的仓库里找；root 列为空的记录按任务所在项目算，提交可能其实在会话改过的别的仓库里，找不到再试其他项目。
 func (s *Server) countCommitLines(tasks []store.Task) error {
 	pend, err := s.st.PendingCommits()
@@ -29,12 +31,18 @@ func (s *Server) countCommitLines(tasks []store.Task) error {
 		}
 	}
 	for _, p := range pend {
-		n := store.NoLines
+		n, missing := store.NoLines, false
 		for _, r := range append([]string{p.Root}, roots...) {
-			if lines, err := s.commitLines(r, p.SHA); err == nil {
+			lines, err := s.commitLines(r, p.SHA)
+			if missing = errors.Is(err, activity.ErrNoContent); err == nil {
 				n = lines
+			}
+			if err == nil || missing {
 				break
 			}
+		}
+		if missing {
+			continue
 		}
 		if err := s.st.SetCommitLines(p.TaskID, p.SHA, n); err != nil {
 			return err

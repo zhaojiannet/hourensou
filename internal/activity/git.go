@@ -11,8 +11,12 @@ import (
 	"time"
 )
 
-func git(root string, args ...string) (string, error) {
-	out, err := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
+// Git 在仓库里运行 git，返回去掉首尾空白的输出。
+// 要查的仓库可能是别人打包来的，.git/config 里能指定检查签名（gpg.program）、补取对象（core.sshCommand）时运行的程序，这两样都关掉。
+func Git(root string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", root, "-c", "log.showSignature=false"}, args...)...)
+	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1")
+	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -22,17 +26,17 @@ var ErrRewritten = errors.New("commit is not on any branch")
 // Pushed 看提交是否已经在任何远程分支上。本机推送后远程跟踪分支立刻更新；别处推送的要 fetch 之后才看得到。
 // 没有远程仓库的项目永远推送不了，返回错误让调用方当作判断不了；已经不在任何分支上的提交返回 ErrRewritten。
 func Pushed(root, sha string) (bool, error) {
-	if remotes, err := git(root, "remote"); err != nil || remotes == "" {
+	if remotes, err := Git(root, "remote"); err != nil || remotes == "" {
 		return false, errors.New("no git remote")
 	}
-	out, err := git(root, "branch", "-r", "--contains", sha)
+	out, err := Git(root, "branch", "-r", "--contains", sha)
 	if err != nil {
 		return false, err
 	}
 	if out != "" {
 		return true, nil
 	}
-	if out, err = git(root, "branch", "--contains", sha); err != nil {
+	if out, err = Git(root, "branch", "--contains", sha); err != nil {
 		return false, err
 	}
 	if out == "" {
@@ -41,43 +45,110 @@ func Pushed(root, sha string) (bool, error) {
 	return false, nil
 }
 
-// Successor 给已经不在任何分支上的提交找改写后的提交：引用日志里包含过它的本地分支，现在的最新提交。
-// git 不记新旧提交的对应关系，worktree 的分支也在同一份引用日志里。找不到这样的分支时返回空。
-// 分支只是退回到它之前、还没有重新提交时，undone 为真。
+// Successor 给已经不在任何分支上的提交找改写后的提交，找不到时返回空。
+// amend、变基、cherry-pick 都保留作者和作者时间，先按这两样找。重新提交的（git reset 后再 commit）作者时间变了，
+// 从引用日志里找包含过它的本地分支，取分支退回之后的第一个新提交。退回后还没有新提交时 undone 为真。
 func Successor(root, sha string) (next string, undone bool) {
-	out, err := git(root, "reflog", "show", "--all", "--format=%H %gD")
+	if !hexSHA.MatchString(sha) {
+		return "", false
+	}
+	if next = sameAuthored(root, sha); next != "" {
+		return next, false
+	}
+	out, err := Git(root, "reflog", "show", "--all", "--format=%H %gD")
 	if err != nil {
 		return "", false
 	}
+	var refs []string
+	logs := map[string][]string{}
 	for _, line := range strings.Split(out, "\n") {
-		old, ref, _ := strings.Cut(line, " ")
-		if !strings.HasPrefix(ref, "refs/heads/") || !Contains(root, sha, old) {
+		commit, ref, _ := strings.Cut(line, " ")
+		if ref, _, _ = strings.Cut(ref, "@{"); !strings.HasPrefix(ref, "refs/heads/") {
 			continue
 		}
-		ref, _, _ = strings.Cut(ref, "@{")
-		tip, err := git(root, "rev-parse", "--short", ref)
-		if err != nil {
-			return "", false
+		if logs[ref] == nil {
+			refs = append(refs, ref)
 		}
-		return tip, Contains(root, tip, sha)
+		logs[ref] = append(logs[ref], commit)
 	}
-	return "", false
+	// 在分支上做的提交，引用日志里就有它自己；逐条查包含关系很慢，没有时才查
+	for _, had := range []func(string) bool{
+		func(c string) bool { return strings.HasPrefix(c, sha) },
+		func(c string) bool { return Contains(root, sha, c) },
+	} {
+		for _, ref := range refs {
+			log := logs[ref]
+			i := slices.IndexFunc(log, had)
+			if i < 0 {
+				continue
+			}
+			// 引用日志从新到旧排
+			for _, c := range slices.Backward(log[:i]) {
+				if !Contains(root, c, sha) {
+					short, err := Git(root, "rev-parse", "--short", c)
+					if err != nil {
+						return "", false
+					}
+					return short, false
+				}
+			}
+			undone = true
+		}
+		if undone {
+			break
+		}
+	}
+	return "", undone
+}
+
+// sameAuthored 在各分支上找作者、作者时间跟 sha 相同的提交。同一秒有几个时取标题也相同的，没有就取最早的。
+func sameAuthored(root, sha string) string {
+	out, err := Git(root, "show", "-s", "--format=%ct%x09%at %ae%x09%s", sha)
+	old := strings.SplitN(out, "\t", 3)
+	if err != nil || len(old) != 3 {
+		return ""
+	}
+	if out, err = Git(root, "log", "--branches", "--remotes", "--since=@"+old[0], "--format=%h%x09%at %ae%x09%s"); err != nil {
+		return ""
+	}
+	var found string
+	for _, line := range strings.Split(out, "\n") {
+		// sha 之前的提交不是它改写来的
+		f := strings.SplitN(line, "\t", 3)
+		if len(f) != 3 || f[1] != old[1] || Contains(root, f[0], sha) {
+			continue
+		}
+		if f[2] == old[2] {
+			return f[0]
+		}
+		found = f[0]
+	}
+	return found
+}
+
+// InAny 看 sha 是否包含在 heads 里的任何一个提交中，本机没有的 head 不算。
+func InAny(root, sha string, heads []string) bool {
+	if len(heads) == 0 || !hexSHA.MatchString(sha) {
+		return false
+	}
+	out, err := Git(root, append([]string{"rev-list", "-n1", "--ignore-missing", sha, "--not"}, heads...)...)
+	return err == nil && out == ""
 }
 
 // Contains 看 sha 是否已经包含在 commit 里（commit 就是它，或在它之后）。
 func Contains(root, sha, commit string) bool {
-	_, err := git(root, "merge-base", "--is-ancestor", sha, commit)
+	_, err := Git(root, "merge-base", "--is-ancestor", sha, commit)
 	return err == nil
 }
 
 // CommitTimes 返回 since 之后所有分支上（包括拉下来的远程分支）所有人的提交时间，以及最近一次提交的时间。
 func CommitTimes(root string, since time.Time) ([]time.Time, time.Time, error) {
-	out, err := git(root, "log", "--all", "--since=@"+strconv.FormatInt(since.Unix(), 10), "--format=%ct")
+	out, err := Git(root, "log", "--all", "--since=@"+strconv.FormatInt(since.Unix(), 10), "--format=%ct")
 	if err != nil {
 		return nil, time.Time{}, err
 	}
 	times := parseUnixLines(out)
-	last, err := git(root, "log", "--all", "-1", "--format=%ct")
+	last, err := Git(root, "log", "--all", "-1", "--format=%ct")
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -90,12 +161,15 @@ func CommitTimes(root string, since time.Time) ([]time.Time, time.Time, error) {
 
 // CommitCount 是所有分支上所有人的提交总数。
 func CommitCount(root string) (int, error) {
-	out, err := git(root, "rev-list", "--all", "--count")
+	out, err := Git(root, "rev-list", "--all", "--count")
 	if err != nil {
 		return 0, err
 	}
 	return strconv.Atoi(strings.TrimSpace(out))
 }
+
+// ErrNoContent 表示提交在仓库里，但本机没有它改动的文件内容（git clone --filter 的仓库）。
+var ErrNoContent = errors.New("commit content is not available locally")
 
 // CommitLines 是提交改动的行数，用来估工作量。不在这个仓库里的提交返回错误。
 func CommitLines(root, sha string) (int, error) {
@@ -103,8 +177,11 @@ func CommitLines(root, sha string) (int, error) {
 	if !hexSHA.MatchString(sha) {
 		return 0, errors.New("invalid commit sha")
 	}
-	out, err := git(root, "-c", "core.quotepath=off", "show", "--numstat", "--format=", sha)
+	out, err := Git(root, "-c", "core.quotepath=off", "show", "--numstat", "--format=", sha)
 	if err != nil {
+		if _, e := Git(root, "cat-file", "-e", sha+"^{commit}"); e == nil {
+			return 0, ErrNoContent
+		}
 		return 0, err
 	}
 	return numstatLines(out), nil
@@ -149,7 +226,7 @@ func parseUnixLines(s string) []time.Time {
 // LocalPushes 从本机 git 的引用日志里取推送记录：推送后的提交哈希到推送时间。
 // 一次推送会在 origin/main、origin/HEAD 等几个远程跟踪引用上各留一条，按哈希合成一条。git 默认保留 90 天。
 func LocalPushes(root string) (map[string]time.Time, error) {
-	out, err := git(root, "reflog", "show", "--all", "--date=unix", "--format=%H %gd %gs")
+	out, err := Git(root, "reflog", "show", "--all", "--date=unix", "--format=%H %gd %gs")
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +276,7 @@ var githubRemote = regexp.MustCompile(`github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?
 
 // GitHubRepo 从 origin 的地址取出「owner/repo」，不是 GitHub 仓库时返回错误。
 func GitHubRepo(root string) (string, error) {
-	url, err := git(root, "remote", "get-url", "origin")
+	url, err := Git(root, "remote", "get-url", "origin")
 	if err != nil {
 		return "", err
 	}
