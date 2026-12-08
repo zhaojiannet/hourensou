@@ -6,7 +6,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -103,6 +105,27 @@ func FirstTime(path string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, sc.Err()
+}
+
+// StartDir 返回会话启动时的目录：文件里第一条带 cwd 的记录。文件还没写出来（会话刚开始）时返回空字符串。
+func StartDir(path string) (string, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	for sc.Scan() {
+		var l line
+		if json.Unmarshal(sc.Bytes(), &l) == nil && l.Cwd != "" {
+			return l.Cwd, nil
+		}
+	}
+	return "", sc.Err()
 }
 
 // Read 从 offset 读到文件里最后一个完整的行，返回抽出的内容和读到的位置。

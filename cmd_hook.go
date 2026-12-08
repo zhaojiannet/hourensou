@@ -17,6 +17,7 @@ import (
 	"github.com/zhaojiannet/hourensou/internal/config"
 	"github.com/zhaojiannet/hourensou/internal/paths"
 	"github.com/zhaojiannet/hourensou/internal/proc"
+	"github.com/zhaojiannet/hourensou/internal/transcript"
 )
 
 type hookInput struct {
@@ -80,7 +81,10 @@ func (e *env) sessionStart(w io.Writer, in hookInput) error {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	project, shown := e.shownProject(cwd)
+	project, shown, err := e.shownProject(in.TranscriptPath, cwd)
+	if err != nil {
+		return err
+	}
 	var notes []string
 	if note := ensureServer(e.dataDir, e.cfg); note != "" {
 		notes = append(notes, note)
@@ -89,7 +93,11 @@ func (e *env) sessionStart(w io.Writer, in hookInput) error {
 		return writeHook(w, "SessionStart", notes, "")
 	}
 	if p, err := e.claude(); err == nil {
-		if err := e.st.RegisterProc(p.PID, p.Started, in.SessionID, project); err != nil {
+		start, err := e.registerAs(in.TranscriptPath, cwd, project)
+		if err != nil {
+			return err
+		}
+		if err := e.st.RegisterProc(p.PID, p.Started, in.SessionID, start); err != nil {
 			return err
 		}
 	} else {
@@ -108,9 +116,9 @@ func (e *env) commit(w io.Writer, in hookInput) error {
 	if !gitCommit.MatchString(in.ToolInput.Command) {
 		return nil
 	}
-	project, shown := e.shownProject(in.Cwd)
-	if !shown {
-		return nil
+	project, shown, err := e.shownProject(in.TranscriptPath, in.Cwd)
+	if err != nil || !shown {
+		return err
 	}
 	msg, err := e.unreadNote(project)
 	if err != nil || msg == "" {
@@ -187,8 +195,8 @@ const (
 // end 为真是会话关掉了，整理完再收尾。SessionEnd 钩子默认只给 1.5 秒，这里只发请求，活由页面服务干。
 // 服务没开、请求失败都不管：后台照样每分钟扫一遍，会话空下来 2 分钟也会整理，进程没了也会收尾
 func (e *env) summarizeNow(in hookInput, delay time.Duration, end bool) {
-	_, shown := e.shownProject(in.Cwd)
-	if !shown || in.TranscriptPath == "" {
+	_, shown, err := e.shownProject(in.TranscriptPath, in.Cwd)
+	if err != nil || !shown || in.TranscriptPath == "" {
 		return
 	}
 	body, err := json.Marshal(map[string]any{"transcript": in.TranscriptPath, "delay": int(delay / time.Second), "end": end})
@@ -206,9 +214,9 @@ func (e *env) summarizeNow(in hookInput, delay time.Duration, end bool) {
 }
 
 func (e *env) stop(w io.Writer, in hookInput) error {
-	project, shown := e.shownProject(in.Cwd)
-	if !shown || in.SessionID == "" {
-		return nil
+	project, shown, err := e.shownProject(in.TranscriptPath, in.Cwd)
+	if err != nil || !shown || in.SessionID == "" {
+		return err
 	}
 	if _, err := e.st.RecordReply(in.SessionID, project, in.LastAssistantMessage); err != nil {
 		return err
@@ -216,7 +224,24 @@ func (e *env) stop(w io.Writer, in hookInput) error {
 	if err := e.st.PruneRecords(e.st.Now().Add(-keepRecord).Unix()); err != nil {
 		return err
 	}
-	return e.register(in.SessionID, project)
+	start, err := e.registerAs(in.TranscriptPath, in.Cwd, project)
+	if err != nil {
+		return err
+	}
+	return e.register(in.SessionID, start)
+}
+
+// registerAs 返回登记会话用的项目：启动时的项目，env.project 在 git 外面时用它。启动时的项目隐藏了就用现在的 project，
+// 免得彻底删除的项目又出现在 Store.Projects 里
+func (e *env) registerAs(transcriptPath, cwd, project string) (string, error) {
+	start, err := startProject(transcriptPath, cwd)
+	if err != nil {
+		return "", err
+	}
+	if e.cfg.Excluded(start) || e.skip(start) {
+		return project, nil
+	}
+	return start, nil
 }
 
 // ensureServer 确认页面服务在跑、是当前这版程序、密码设置跟现在一致；不是就（重新）启动。
@@ -254,10 +279,35 @@ type healthz struct {
 	auth   bool
 }
 
-// shownProject 返回 cwd 所属的项目，shown 为假表示这个项目在设置里隐藏了，或者在临时目录里，钩子什么都不做
-func (e *env) shownProject(cwd string) (project string, shown bool) {
-	project, _ = paths.ProjectRoot(cwd)
-	return project, !e.cfg.Excluded(project) && !e.skip(project)
+// shownProject 返回会话现在所属的项目，shown 为假表示这个项目在设置里隐藏了，或者在临时目录里，钩子什么都不做
+func (e *env) shownProject(transcriptPath, cwd string) (project string, shown bool, err error) {
+	if root, _ := paths.ProjectRoot(cwd); e.cfg.Excluded(root) || e.skip(root) {
+		return root, false, nil
+	}
+	project, err = sessionProject(transcriptPath, cwd)
+	return project, err == nil && !e.cfg.Excluded(project) && !e.skip(project), err
+}
+
+// sessionProject 返回 cwd 所属的项目。不在 git 里时 ProjectRoot 返回的就是 cwd，会话进了子目录会被当成另一个项目，
+// 所以按会话启动时的目录算
+func sessionProject(transcriptPath, cwd string) (string, error) {
+	if root, inGit := paths.ProjectRoot(cwd); inGit {
+		return root, nil
+	}
+	return startProject(transcriptPath, cwd)
+}
+
+// startProject 返回会话启动时的项目。压缩、恢复会话时 SessionStart 会再跑一次，那时的 cwd 不一定是启动目录，要从会话记录里取
+func startProject(transcriptPath, cwd string) (string, error) {
+	dir, err := transcript.StartDir(transcriptPath)
+	if err != nil {
+		return "", err
+	}
+	if dir == "" {
+		dir = cwd
+	}
+	root, _ := paths.ProjectRoot(dir)
+	return root, nil
 }
 
 // localURL 是本机页面服务上的地址

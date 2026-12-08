@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -121,12 +125,67 @@ func TestStopSkipsExcluded(t *testing.T) {
 	}
 }
 
+func TestSessionKeepsStartProject(t *testing.T) {
+	e := testEnv(t)
+	// 假装页面服务已经在跑，免得 sessionStart 去启动它
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"build":%q,"auth":%t}`, build, pagePassword(e.cfg) != "")
+	}))
+	defer srv.Close()
+	e.cfg.Port = srv.Listener.Addr().(*net.TCPAddr).Port
+	pid := 4242
+	e.claude = func() (proc.Info, error) { return proc.Info{PID: pid, Started: "Tue Dec  1 09:00:00 2026"}, nil }
+	root := paths.Clean(t.TempDir())
+	sub, repo := filepath.Join(root, "export"), filepath.Join(root, "app")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "init", "-q", repo)
+	path := filepath.Join(t.TempDir(), "s1.jsonl")
+	check := func(when string) {
+		t.Helper()
+		if pr, _, err := e.st.ProcByPID(pid); err != nil || pr.Project != root {
+			t.Fatalf("%s：登记的项目应是 %s，实际 %+v, %v", when, root, pr, err)
+		}
+	}
+	var out bytes.Buffer
+	for _, dir := range []string{root, sub, repo} {
+		if err := e.sessionStart(&out, hookInput{SessionID: "s1", Cwd: dir, TranscriptPath: path}); err != nil {
+			t.Fatal(err)
+		}
+		check("SessionStart 在 " + dir)
+		// 会话刚开始时还没有记录文件
+		if err := os.WriteFile(path, fmt.Appendf(nil, "{\"type\":\"mode\"}\n{\"cwd\":%q}\n", root), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 恢复的会话换了进程，又没跑 SessionStart，由 Stop 登记
+	pid = 4343
+	if err := e.stop(&out, hookInput{SessionID: "s1", Cwd: repo, TranscriptPath: path}); err != nil {
+		t.Fatal(err)
+	}
+	check("Stop 在仓库里")
+
+	for dir, want := range map[string]string{root: root, sub: root, repo: repo} {
+		if p, shown, err := e.shownProject(path, dir); err != nil || !shown || p != want {
+			t.Fatalf("在 %s 时应算 %s，实际 %s, %t, %v", dir, want, p, shown, err)
+		}
+	}
+	e.cfg.Exclude = []string{root}
+	if _, shown, err := e.shownProject(path, sub); err != nil || shown {
+		t.Fatalf("启动时的项目隐藏了，进子目录也不该显示: %t, %v", shown, err)
+	}
+	if _, shown, err := e.shownProject(path, repo); err != nil || !shown {
+		t.Fatalf("隐藏的目录下面的 git 仓库是另一个项目，照常显示: %t, %v", shown, err)
+	}
+}
+
 func TestHooksSkipScratch(t *testing.T) {
 	e := testEnv(t)
 	e.skip = scratch
 	e.claude = func() (proc.Info, error) { return proc.Info{PID: 4242, Started: "Tue Dec  1 09:00:00 2026"}, nil }
 	in := hookInput{SessionID: "s1", Cwd: t.TempDir()}
-	if _, shown := e.shownProject(in.Cwd); shown {
+	if _, shown, err := e.shownProject(in.TranscriptPath, in.Cwd); err != nil || shown {
 		t.Fatal("临时目录不应算要记的项目")
 	}
 	var out bytes.Buffer

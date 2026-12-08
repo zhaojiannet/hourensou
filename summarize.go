@@ -197,7 +197,7 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 		if err != nil {
 			return err
 		}
-		if err := s.chunk(ctx, cfg, chunk); err != nil {
+		if err := s.chunk(ctx, cfg, path, chunk); err != nil {
 			return err
 		}
 		delete(s.retry, path)
@@ -249,12 +249,18 @@ func (s *summarizer) keepRuns(path string, runs []transcript.Run) error {
 	return s.e.st.SetMeta(metaRuns+path, string(b))
 }
 
-func (s *summarizer) chunk(ctx context.Context, cfg config.Config, c transcript.Chunk) error {
+func (s *summarizer) chunk(ctx context.Context, cfg config.Config, path string, c transcript.Chunk) error {
 	if c.Headless || c.Cwd == "" || c.Session == "" || !c.Meaningful() || s.skip(c.Cwd) {
 		return nil
 	}
-	root, _ := paths.ProjectRoot(c.Cwd)
-	if cfg.Excluded(root) {
+	if dir, _ := paths.ProjectRoot(c.Cwd); cfg.Excluded(dir) {
+		return nil
+	}
+	root, err := sessionProject(path, c.Cwd)
+	if err != nil {
+		return err
+	}
+	if cfg.Excluded(root) || s.skip(root) {
 		return nil
 	}
 	tasks, err := s.e.st.Tasks(root)

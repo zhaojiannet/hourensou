@@ -108,6 +108,45 @@ func TestSummarizeAddsTask(t *testing.T) {
 	}
 }
 
+func TestSummarizeKeepsSessionProjectOutsideGit(t *testing.T) {
+	e := testEnv(t)
+	root := paths.Clean(t.TempDir())
+	sub := filepath.Join(root, "export", "review")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id, err := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("补录订单")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, prompts := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"log":"试跑通过"}]}`, id), nil
+	})
+	now := e.st.Now()
+	writeTranscript(t, s, "s1", root, now.Add(-10*time.Minute), "准备补录")
+	writeTranscript(t, s, "s1", sub, now.Add(-9*time.Minute), "试跑一下", "claude:试跑通过")
+	s.tick(context.Background())
+
+	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], "补录订单") {
+		t.Fatalf("进了子目录也要带上会话所在项目的任务，否则会重复新建: %q", *prompts)
+	}
+	logs, err := e.st.SessionLogs("s1")
+	if err != nil || !slices.ContainsFunc(logs, func(l store.Log) bool { return l.Text == "试跑通过" }) {
+		t.Fatalf("进展应记到原来的任务上: %+v, %v", logs, err)
+	}
+
+	c := config.Config{Port: config.DefaultPort, Exclude: []string{root}}
+	if err := c.Save(e.dataDir); err != nil {
+		t.Fatal(err)
+	}
+	writeTranscript(t, s, "s2", root, now.Add(-8*time.Minute), "隐藏后新开的会话")
+	writeTranscript(t, s, "s2", sub, now.Add(-7*time.Minute), "再跑一次", "claude:跑完了")
+	s.tick(context.Background())
+	if len(*prompts) != 1 {
+		t.Fatal("会话所在项目隐藏后，子目录里的对话也不该整理")
+	}
+}
+
 func TestSummarizeWaitsForIdle(t *testing.T) {
 	e := testEnv(t)
 	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })
