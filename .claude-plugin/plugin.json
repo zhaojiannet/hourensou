@@ -1,6 +1,6 @@
 {
   "name": "hourensou",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Automatic progress board and weekly reports for Claude Code: turns your work sessions into a live page you can share with anyone on your network",
   "homepage": "https://github.com/zhaojiannet/hourensou",
   "repository": "https://github.com/zhaojiannet/hourensou",
