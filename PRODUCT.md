@@ -48,7 +48,7 @@ Go 服务端模板 + Tailwind v4（容器里用官方单文件程序生成 CSS�
 
 ## Evidence on Hand
 
-`preview/` 的静态页和 `assets/` 的截图都是虚构的演示数据，项目名也是虚构的。真实任务数据只在使用者自己的电脑上，不进仓库。
+`assets/` 的截图都是虚构的演示数据，项目名也是虚构的。真实任务数据只在使用者自己的电脑上，不进仓库。
 
 ## Product Principles
 

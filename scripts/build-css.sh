@@ -4,8 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 TW_VERSION=v4.3.5
-IN=${1:-preview/input.css}
-OUT=${2:-preview/style.css}
+IN=${1:-internal/web/assets/input.css}
+OUT=${2:-internal/web/assets/style.css}
 
 docker run --rm -v "$PWD":/src -w /src -e TW_VERSION="$TW_VERSION" alpine:3.24 sh -eu -c '
   # musl 版依赖 libstdc++，alpine 默认没有
