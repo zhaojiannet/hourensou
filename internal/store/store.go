@@ -18,7 +18,7 @@ type Store struct {
 	Now func() time.Time
 }
 
-// Open 打开数据库并补齐表结构。钩子、监视器、页面服务、命令行是不同进程同时写，
+// Open 打开数据库并补齐表结构。钩子、页面服务、命令行是不同进程同时写，
 // 所以开 WAL、等锁 5 秒，事务一开始就拿写锁（_txlock=immediate），避免读后再升级写锁时报 busy。
 func Open(path string) (*Store, error) {
 	dsn := path + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=1&_synchronous=NORMAL&_txlock=immediate"

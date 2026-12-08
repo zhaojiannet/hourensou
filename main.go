@@ -111,7 +111,7 @@ func openEnvAt(dir string) (*env, error) {
 func (e *env) close() { e.st.Close() }
 
 // session 返回调用方所在的 Claude 会话。先按 Claude 进程号查 SessionStart 记下的会话号：
-// 环境变量 CLAUDE_CODE_SESSION_ID 在 /clear 后不一定更新（监视器里实测还是旧的），查不到时才用它。
+// 环境变量 CLAUDE_CODE_SESSION_ID 在 /clear 后不一定更新，查不到时才用它。
 func (e *env) session() (id, project string) {
 	if p, err := e.claude(); err == nil {
 		if pr, ok, _ := e.st.ProcByPID(p.PID); ok && pr.Started == p.Started {

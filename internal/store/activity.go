@@ -87,3 +87,21 @@ func (s *Store) Builds(project string) ([]BuildRec, error) {
 	}
 	return out, rows.Err()
 }
+
+// PushedHeads 返回项目每次推送的最新提交。
+func (s *Store) PushedHeads(project string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT sha FROM pushes WHERE project = ? ORDER BY at DESC`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		out = append(out, sha)
+	}
+	return out, rows.Err()
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -31,19 +32,51 @@ func loadWorkers(dataDir string) map[string]string {
 	return m
 }
 
-// unpushedOf 返回还没推送的提交，每个提交在它自己的仓库里查。判断不了（没有远程仓库、提交已被改写掉）时返回错误，调用方都按已上线处理，不让任务一直卡在等待
+// unpushedOf 返回还没推送的提交，每个提交在它自己的仓库里查。判断不了（没有远程仓库、找不到提交、提交已被改写掉）时返回错误，调用方都按已上线处理，不让任务一直卡在等待。
+// 只要有一个确定没推送就不报错：改写前后的提交可能挂在同一个任务上，要等新的那个推送
 func unpushedOf(commits []store.CommitRef) ([]string, error) {
 	var out []string
+	var unknown error
 	for _, c := range commits {
 		ok, err := activity.Pushed(c.Root, c.SHA)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
+		switch {
+		case err != nil:
+			unknown = err
+		case !ok:
 			out = append(out, c.SHA)
 		}
 	}
-	return out, nil
+	if len(out) > 0 {
+		return out, nil
+	}
+	return nil, unknown
+}
+
+// followRewritten 把已被改写掉的提交换成改写后的，undone 是撤回了还没重新提交的。找不到改写后的提交时留着原来的。
+func followRewritten(commits []store.CommitRef) (out []store.CommitRef, undone []string) {
+	out = slices.Clone(commits)
+	for i, c := range out {
+		if _, err := activity.Pushed(c.Root, c.SHA); !errors.Is(err, activity.ErrRewritten) {
+			continue
+		}
+		switch next, back := activity.Successor(c.Root, c.SHA); {
+		case back:
+			undone = append(undone, c.SHA)
+		case next != "":
+			out[i].SHA = next
+		}
+	}
+	return out, undone
+}
+
+// everPushed 看提交是否推送过，按存下来的推送记录算：远程分支合并后删掉了，Pushed 就查不到了。
+func everPushed(st *store.Store, c store.CommitRef) bool {
+	heads, err := st.PushedHeads(c.Root)
+	if err != nil {
+		log.Print(err)
+		return false
+	}
+	return slices.ContainsFunc(heads, func(h string) bool { return activity.Contains(c.Root, c.SHA, h) })
 }
 
 // byRoot 把提交按所在仓库分组，仓库按第一次出现的顺序排。
@@ -76,9 +109,12 @@ func (e *env) holdDone(commits []store.CommitRef, p *store.Patch) string {
 	if p.Status == nil || *p.Status != store.Done || len(commits) == 0 {
 		return ""
 	}
-	unpushed, err := unpushedOf(commits)
-	if err != nil {
-		return ""
+	commits, unpushed := followRewritten(commits)
+	if len(unpushed) == 0 {
+		var err error
+		if unpushed, err = unpushedOf(commits); err != nil {
+			return ""
+		}
 	}
 	stage := store.Push
 	if len(unpushed) == 0 {
@@ -135,6 +171,10 @@ func reopenUnpushed(st *store.Store) {
 		if un, err := unpushedOf(commits); err != nil || len(un) == 0 {
 			continue
 		}
+		commits = slices.DeleteFunc(commits, func(c store.CommitRef) bool { return everPushed(st, c) })
+		if un, err := unpushedOf(commits); err != nil || len(un) == 0 {
+			continue
+		}
 		doing, stage, auto := store.Doing, store.Push, true
 		if err := st.UpdateTask(t.ID, "", store.Patch{Status: &doing, Stage: &stage, AutoDone: &auto,
 			Log: "有提交还没推送"}); err != nil {
@@ -147,6 +187,19 @@ func advanceTask(st *store.Store, col *activity.Collector, t store.Task) error {
 	commits, err := st.CommitRefs(t.ID)
 	if err != nil || len(commits) == 0 {
 		return err
+	}
+	old := commits
+	commits, undone := followRewritten(old)
+	// 换好的要存下来：分支之后还会有跟这个任务无关的新提交，下次再找就会等到那些提交上
+	for i, c := range commits {
+		if c.SHA != old[i].SHA {
+			if err := st.ReplaceCommit(t.ID, old[i].SHA, c.SHA); err != nil {
+				return err
+			}
+		}
+	}
+	if len(undone) > 0 {
+		return setStage(st, t, store.Push)
 	}
 	un, err := unpushedOf(commits)
 	if err != nil {

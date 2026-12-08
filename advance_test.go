@@ -162,6 +162,23 @@ func TestAutoDoneWithCloudflare(t *testing.T) {
 	if logs, _ := e.st.Logs(id); !hasLog(logs, store.Done, "Cloudflare 构建成功") {
 		t.Fatalf("完成记录: %+v", logs)
 	}
+
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "c")
+	rewritten, _ := markDone(t, e, root, gitRun(t, root, "rev-parse", "HEAD"))
+	gitRun(t, root, "commit", "-q", "--amend", "--allow-empty", "-m", "c2")
+	gitRun(t, root, "push", "-q", "origin", "main")
+	refresh()
+	advance(e.st, col)
+	if task, _ := e.st.Task(rewritten); task.Status != store.Doing || task.Stage != store.Deploy {
+		t.Fatalf("改写后的提交推送了但没构建，应等构建: %+v", task)
+	}
+	builds = append(builds, map[string]any{"created_on": "2026-12-01T07:30:00Z", "build_outcome": "success",
+		"build_trigger_metadata": map[string]any{"commit_hash": gitRun(t, root, "rev-parse", "HEAD")}})
+	refresh()
+	advance(e.st, col)
+	if task, _ := e.st.Task(rewritten); task.Status != store.Done {
+		t.Fatalf("改写后的提交构建成功应完成: %+v", task)
+	}
 }
 
 func TestManualStatusStopsAutoDone(t *testing.T) {
@@ -262,5 +279,100 @@ func TestAutoDoneWithoutRemote(t *testing.T) {
 	}
 	if logs, _ := e.st.Logs(id); !strings.HasPrefix(logs[0].Text, "判断不了提交有没有推送：") {
 		t.Fatalf("完成记录应写明判断不了: %+v", logs)
+	}
+}
+
+func TestAutoDoneAfterCommitRewritten(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	old := gitRun(t, root, "rev-parse", "HEAD")
+	onlyOld, _ := markDone(t, e, root, old)
+	// 改写后旧提交不在任何分支上，但对象还在仓库里，git 查它不报错
+	gitRun(t, root, "commit", "-q", "--amend", "--allow-empty", "-m", "a2")
+	sha := gitRun(t, root, "rev-parse", "HEAD")
+	doing, push, auto := store.Doing, store.Push, true
+	both, err := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("新旧提交都挂着"), Status: &doing, Stage: &push, AutoDone: &auto,
+		Commits: []string{old, sha}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, msg := markDone(t, e, root, old)
+	if !strings.Contains(msg, "not pushed") {
+		t.Fatalf("改写后的提交没推送，标完成时应留下: %q", msg)
+	}
+	ids := []int64{onlyOld, both, marked}
+	col := &activity.Collector{}
+	advance(e.st, col)
+	for _, id := range ids {
+		if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push {
+			t.Fatalf("改写后的提交还没推送，不该完成: %+v", task)
+		}
+	}
+	gitRun(t, root, "push", "-q", "origin", "main")
+	advance(e.st, col)
+	for _, id := range ids {
+		if task, _ := e.st.Task(id); task.Status != store.Done {
+			t.Fatalf("改写后的提交推送了应完成，不能一直待推送: %+v", task)
+		}
+	}
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "b")
+	advance(e.st, col)
+	for _, id := range ids {
+		if task, _ := e.st.Task(id); task.Status != store.Done {
+			t.Fatalf("完成之后的新提交跟这个任务无关，不该改回待推送: %+v", task)
+		}
+	}
+}
+
+// 改写在 worktree 的功能分支上，主仓库停在已推送的 main：要等功能分支，不能拿 main 判断
+func TestAutoDoneFollowsRewrittenBranch(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	gitRun(t, root, "push", "-q", "origin", "main")
+	wt := filepath.Join(t.TempDir(), "wt")
+	gitRun(t, root, "worktree", "add", "-q", "-b", "feature", wt)
+	gitRun(t, wt, "commit", "-q", "--allow-empty", "-m", "f")
+	id, _ := markDone(t, e, root, gitRun(t, wt, "rev-parse", "HEAD"))
+	col := &activity.Collector{}
+	check := func(want store.Status, why string) {
+		t.Helper()
+		advance(e.st, col)
+		if task, _ := e.st.Task(id); task.Status != want {
+			t.Fatalf("%s: %+v", why, task)
+		}
+	}
+	gitRun(t, wt, "reset", "-q", "--soft", "HEAD~1")
+	check(store.Doing, "撤回提交、还没重新提交，不该完成")
+	gitRun(t, wt, "commit", "-q", "--allow-empty", "-m", "f2")
+	next := gitRun(t, wt, "rev-parse", "HEAD")
+	check(store.Doing, "改写后的提交还没推送，不该完成")
+	refs, err := e.st.CommitRefs(id)
+	if err != nil || len(refs) != 1 || !strings.HasPrefix(next, refs[0].SHA) || refs[0].Root != root {
+		t.Fatalf("任务应改挂改写后的提交 %s: %+v %v", next, refs, err)
+	}
+	gitRun(t, wt, "push", "-q", "origin", "feature")
+	gitRun(t, wt, "commit", "-q", "--allow-empty", "-m", "无关的新提交")
+	check(store.Done, "改写后的提交推送了就完成，不等之后的新提交")
+}
+
+// PR 用 squash 合并、远程分支删掉后，本地分支上的提交不在任何远程分支上，但确实推送过
+func TestDoneStaysAfterRemoteBranchDeleted(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	gitRun(t, root, "push", "-q", "origin", "main")
+	gitRun(t, root, "switch", "-q", "-c", "feature")
+	gitRun(t, root, "commit", "-q", "--allow-empty", "-m", "f")
+	id, _ := markDone(t, e, root, gitRun(t, root, "rev-parse", "--short", "HEAD"))
+	gitRun(t, root, "push", "-q", "origin", "feature")
+	col := &activity.Collector{Archive: archive{e.st}}
+	col.Refresh(context.Background(), []string{root}, time.Now().Add(-time.Hour))
+	advance(e.st, col)
+	gitRun(t, root, "push", "-q", "origin", "--delete", "feature")
+	if out := gitRun(t, root, "branch", "-r", "--contains", "HEAD"); out != "" {
+		t.Fatalf("远程分支应已删掉: %s", out)
+	}
+	advance(e.st, col)
+	if task, _ := e.st.Task(id); task.Status != store.Done {
+		t.Fatalf("推送过的不该改回待推送: %+v", task)
 	}
 }

@@ -17,7 +17,7 @@ type Info struct {
 	Started string
 }
 
-// ClaudeAncestor 往上找第一个名为 claude 的祖先进程。钩子、监视器、Bash 工具里的命令都是它的后代。
+// ClaudeAncestor 往上找第一个名为 claude 的祖先进程。钩子、Bash 工具里的命令都是它的后代。
 func ClaudeAncestor() (Info, error) {
 	pid := os.Getppid()
 	for i := 0; i < 32 && pid > 1; i++ {

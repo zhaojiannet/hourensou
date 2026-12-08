@@ -16,8 +16,11 @@ func git(root string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// ErrRewritten 表示提交已经不在任何分支上：被改写掉了，或者被丢弃了。
+var ErrRewritten = errors.New("commit is not on any branch")
+
 // Pushed 看提交是否已经在任何远程分支上。本机推送后远程跟踪分支立刻更新；别处推送的要 fetch 之后才看得到。
-// 没有远程仓库的项目永远推送不了，返回错误让调用方当作判断不了。
+// 没有远程仓库的项目永远推送不了，返回错误让调用方当作判断不了；已经不在任何分支上的提交返回 ErrRewritten。
 func Pushed(root, sha string) (bool, error) {
 	if remotes, err := git(root, "remote"); err != nil || remotes == "" {
 		return false, errors.New("no git remote")
@@ -26,7 +29,39 @@ func Pushed(root, sha string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return out != "", nil
+	if out != "" {
+		return true, nil
+	}
+	if out, err = git(root, "branch", "--contains", sha); err != nil {
+		return false, err
+	}
+	if out == "" {
+		return false, ErrRewritten
+	}
+	return false, nil
+}
+
+// Successor 给已经不在任何分支上的提交找改写后的提交：引用日志里包含过它的本地分支，现在的最新提交。
+// git 不记新旧提交的对应关系，worktree 的分支也在同一份引用日志里。找不到这样的分支时返回空。
+// 分支只是退回到它之前、还没有重新提交时，undone 为真。
+func Successor(root, sha string) (next string, undone bool) {
+	out, err := git(root, "reflog", "show", "--all", "--format=%H %gD")
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(out, "\n") {
+		old, ref, _ := strings.Cut(line, " ")
+		if !strings.HasPrefix(ref, "refs/heads/") || !Contains(root, sha, old) {
+			continue
+		}
+		ref, _, _ = strings.Cut(ref, "@{")
+		tip, err := git(root, "rev-parse", "--short", ref)
+		if err != nil {
+			return "", false
+		}
+		return tip, Contains(root, tip, sha)
+	}
+	return "", false
 }
 
 // Contains 看 sha 是否已经包含在 commit 里（commit 就是它，或在它之后）。
