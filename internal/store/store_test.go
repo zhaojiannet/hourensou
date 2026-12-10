@@ -601,6 +601,28 @@ func TestProcsAndReplies(t *testing.T) {
 	}
 }
 
+func TestLatestMessageAtCountsNewMessagesAndReplies(t *testing.T) {
+	s := open(t)
+	if got, err := s.LatestMessageAt(); err != nil || got != 0 {
+		t.Fatalf("没有反馈时 = %d, %v; want 0", got, err)
+	}
+	now := time.Unix(1000, 0)
+	s.Now = func() time.Time { return now }
+	a, _ := s.AddMessage(Message{Body: "a"})
+	now = time.Unix(2000, 0)
+	s.AddMessage(Message{Body: "b"})
+	if got, _ := s.LatestMessageAt(); got != 2000 {
+		t.Fatalf("新增反馈后 = %d, want 2000", got)
+	}
+	now = time.Unix(3000, 0)
+	if err := s.Reply(a, "s1", "好"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.LatestMessageAt(); got != 3000 {
+		t.Fatalf("旧反馈收到回复后 = %d, want 3000", got)
+	}
+}
+
 func TestLastUpdateIgnoresHidden(t *testing.T) {
 	s := open(t)
 	now := time.Unix(1000, 0)

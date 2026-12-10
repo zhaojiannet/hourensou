@@ -402,6 +402,20 @@ func TestTaskPage(t *testing.T) {
 	}
 }
 
+func TestNavCarriesLatestMessageTimeForRedDot(t *testing.T) {
+	f := setup(t)
+	if _, body := f.do(t, "GET", "/zh/", nil, "pw"); !strings.Contains(body, `data-msg-at="0"`) {
+		t.Fatal("没有反馈时时间应为 0，红点不亮")
+	}
+	if _, err := f.st.AddMessage(store.Message{Body: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	want := `data-msg-at="` + strconv.FormatInt(f.st.Now().Unix(), 10) + `"`
+	if _, body := f.do(t, "GET", "/zh/week", nil, "pw"); !strings.Contains(body, want) {
+		t.Fatalf("每一页的导航都应带上最后一条反馈的时间 %s", want)
+	}
+}
+
 func TestMessagePost(t *testing.T) {
 	f := setup(t)
 	long := strings.Repeat("字", 30)

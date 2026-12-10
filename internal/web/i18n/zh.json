@@ -8,6 +8,7 @@
   "strings": {
     "nav_week": "简报",
     "nav_msg": "反馈",
+    "msg_new": "有新的反馈或回复",
     "updated": "更新于 {t}",
     "lang": "语言",
     "footer": "只读页面。有事请到「反馈」页提出。",

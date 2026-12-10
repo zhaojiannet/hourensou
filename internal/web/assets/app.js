@@ -53,6 +53,15 @@ for (const btn of document.querySelectorAll('[data-more]')) {
   });
 }
 
+// 已读按浏览器记在 localStorage：messages.delivered_at 只说明会话或本机收到了反馈，看不出看页面的人有没有看过回复
+const msgLink = document.querySelector('a[data-msg-at]');
+if (msgLink) {
+  const key = 'hourensou-msg-seen';
+  const at = Number(msgLink.dataset.msgAt);
+  if (msgLink.getAttribute('aria-current') === 'page') localStorage.setItem(key, String(at));
+  else msgLink.querySelector('[data-msg-dot]').hidden = at <= Number(localStorage.getItem(key) || 0);
+}
+
 // 今天完成的任务标题左边的蓝点：点开过的记在这个浏览器里不再亮。只留页面上还亮着的编号，第二天这些任务不算今天完成，记录也随之清掉
 const fresh = document.querySelectorAll('a[data-fresh]');
 if (fresh.length) {

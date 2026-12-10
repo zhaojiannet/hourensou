@@ -8,6 +8,7 @@
   "strings": {
     "nav_week": "Weekly",
     "nav_msg": "Feedback",
+    "msg_new": "New feedback or replies",
     "updated": "Updated {t}",
     "lang": "Language",
     "footer": "Read-only page. To ask for something, use the Feedback page.",

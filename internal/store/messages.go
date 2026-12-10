@@ -88,6 +88,13 @@ func (s *Store) Pending() ([]Message, error) {
 	return s.messages(`SELECT ` + msgCols + ` FROM messages WHERE delivered_at = 0 ORDER BY id`)
 }
 
+// LatestMessageAt 返回反馈最后一次新增或收到回复的时间，没有反馈时为 0。
+func (s *Store) LatestMessageAt() (int64, error) {
+	var t int64
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(MAX(created_at, replied_at)), 0) FROM messages`).Scan(&t)
+	return t, err
+}
+
 func (s *Store) messages(q string, args ...any) ([]Message, error) {
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
