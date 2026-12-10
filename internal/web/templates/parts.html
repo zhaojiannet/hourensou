@@ -26,7 +26,8 @@
 
 {{define "tag"}}<span class="{{c "tag"}} {{tag .Kind}}">{{.Text}}</span>{{end}}
 
-{{define "status"}}<span class="inline-flex items-center gap-1.5 whitespace-nowrap text-zinc-600 dark:text-zinc-300">{{template "dot" .Kind}}{{.Text}}</span>{{end}}
+{{/* New 是有新内容时圆点的提示文字：app.js 给圆点加上 data-new，圆点变红 */}}
+{{define "status"}}<span class="inline-flex items-center gap-1.5 whitespace-nowrap text-zinc-600 dark:text-zinc-300">{{if .New}}<span class="size-1.5 shrink-0 rounded-full {{dot .Kind}} data-new:bg-red-600 dark:data-new:bg-red-500" data-item-dot data-new-title="{{.New}}" aria-hidden="true"></span>{{else}}{{template "dot" .Kind}}{{end}}{{.Text}}</span>{{end}}
 
 {{define "track"}}<div class="h-1.5 flex-1 overflow-hidden rounded-full {{barTrack .Tone}}"><div class="h-full rounded-full {{barFill .Tone}}" style="width: {{.Progress}}%"></div></div>{{end}}
 
@@ -68,11 +69,15 @@
 {{/* 从局域网打开只能改、删还没通知到会话的反馈，本机都能 */}}
 {{define "msgTools"}}{{$l := .L}}<a class="{{c "iconBtn"}} size-7" href="{{$l.Base}}/message/{{.ID}}/edit" title="{{$l.T "edit"}}" aria-label="{{$l.T "edit"}}">{{template "icon-pencil"}}</a><form method="post" action="{{$l.Base}}/message/{{.ID}}/delete" data-confirm="{{$l.T "msg_delete_confirm"}}"><button class="{{c "iconBtn"}} size-7 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400" type="submit" title="{{$l.T "set_delete"}}" aria-label="{{$l.T "set_delete"}}">{{template "icon-trash"}}</button></form>{{end}}
 
-{{define "msg"}}{{$l := .L}}{{$bare := .Bare}}{{$local := .Local}}{{with .M}}<li class="relative px-4 py-4 sm:px-6" data-item-at="{{.At}}"><span class="absolute top-6 left-1.5 size-1.5 rounded-full bg-red-600 sm:left-2.5 dark:bg-red-500" data-item-dot title="{{$l.T "msg_item_new"}}" hidden></span>{{if $bare}}<div class="flex flex-wrap items-center gap-x-3 gap-y-1"><span class="flex flex-wrap gap-x-3 {{c "muted"}} tabular-nums">{{range .Meta}}<span>{{.}}</span>{{end}}</span><span class="ml-auto flex items-center gap-1">{{template "status" dict "Kind" .Kind "Text" .Status}}{{if or $local .Unsent}}{{template "msgTools" dict "L" $l "ID" .ID}}{{end}}</span></div>
-{{- else}}<div class="flex flex-wrap items-center gap-x-3 gap-y-1">{{if .TaskID}}<a class="{{c "title"}}" href="{{$l.Base}}/task/{{.TaskID}}">{{.About}}</a><span class="{{c "muted"}}">{{.Project}}</span>{{else}}<span class="font-semibold">{{.About}}</span>{{end}}<span class="ml-auto flex items-center gap-1">{{template "status" dict "Kind" .Kind "Text" .Status}}{{if or $local .Unsent}}{{template "msgTools" dict "L" $l "ID" .ID}}{{end}}</span></div>
-<div class="mt-0.5 flex flex-wrap gap-x-3 {{c "muted"}} tabular-nums">{{range .Meta}}<span>{{.}}</span>{{end}}</div>{{end}}
-<p class="mt-2 whitespace-pre-line">{{.Body}}</p>
-{{- if .Reply}}<div class="mt-3 {{c "replyBox"}}"><div class="{{c "muted"}} tabular-nums">{{$l.T "reply"}} · {{.ReplyAt}}</div><p class="mt-0.5 whitespace-pre-line">{{.Reply}}</p></div>{{end}}</li>{{end}}{{end}}
+{{/* 反馈页的列表收起成标题和时间、紧急程度那两行，name 相同的 details 由浏览器保证同时只展开一条；任务页上的（Bare）不收起，全部显示 */}}
+{{define "msg"}}{{$l := .L}}{{$bare := .Bare}}{{$local := .Local}}{{with .M}}<li class="{{if $bare}}px-4 py-4 sm:px-6{{else}}first:rounded-t-lg last:rounded-b-lg has-[details[open]]:bg-zinc-950/5 dark:has-[details[open]]:bg-white/5{{end}}" data-item-at="{{.At}}">{{if $bare}}<div class="flex flex-wrap items-center gap-x-3 gap-y-1"><span class="flex flex-wrap gap-x-3 {{c "muted"}} tabular-nums">{{range .Meta}}<span>{{.}}</span>{{end}}</span><span class="ml-auto flex items-center gap-1">{{template "status" dict "Kind" .Kind "Text" .Status}}{{if or $local .Unsent}}{{template "msgTools" dict "L" $l "ID" .ID}}{{end}}</span></div>
+{{template "msgBody" dict "L" $l "M" .}}
+{{- else}}<details class="group/msg" name="msgs"><summary class="block cursor-pointer list-none px-4 py-4 group-open/msg:pb-0 sm:px-6 [&::-webkit-details-marker]:hidden"><div class="flex flex-wrap items-center gap-x-3 gap-y-1">{{template "icon-chevron" "text-zinc-400 transition-transform group-open/msg:rotate-90"}}{{if .TaskID}}<a class="{{c "title"}}" href="{{$l.Base}}/task/{{.TaskID}}">{{.About}}</a><span class="{{c "muted"}}">{{.Project}}</span>{{else}}<span class="font-semibold">{{.About}}</span>{{end}}<span class="ml-auto flex items-center gap-1">{{template "status" dict "Kind" .Kind "Text" .Status "New" ($l.T "msg_item_new")}}{{if or $local .Unsent}}{{template "msgTools" dict "L" $l "ID" .ID}}{{end}}</span></div>
+<div class="mt-0.5 flex flex-wrap gap-x-3 pl-7 {{c "muted"}} tabular-nums">{{range .Meta}}<span>{{.}}</span>{{end}}</div></summary>
+<div class="pr-4 pb-4 pl-11 sm:pr-6 sm:pl-13">{{template "msgBody" dict "L" $l "M" .}}</div></details>{{end}}</li>{{end}}{{end}}
+
+{{define "msgBody"}}{{$l := .L}}{{with .M}}<p class="mt-2 whitespace-pre-line">{{.Body}}</p>
+{{- if .Reply}}<div class="mt-3 {{c "replyBox"}}"><div class="{{c "muted"}} tabular-nums">{{$l.T "reply"}} · {{.ReplyAt}}</div><p class="mt-0.5 whitespace-pre-line">{{.Reply}}</p></div>{{end}}{{end}}{{end}}
 
 {{/* 页面和登录页共用的 <head> 和 <body> 开头 */}}
 {{define "head"}}<!doctype html>

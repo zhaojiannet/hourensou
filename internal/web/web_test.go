@@ -500,6 +500,19 @@ func TestMessageEditOffersDoneTasks(t *testing.T) {
 	}
 }
 
+func TestMessageListCollapsesOnlyOnMessagePage(t *testing.T) {
+	f := setup(t)
+	if _, err := f.st.AddMessage(store.Message{Body: "正文", TaskID: f.ids["late"]}); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := f.do(t, "GET", "/zh/message", nil, "pw"); !strings.Contains(body, `<details class="group/msg" name="msgs">`) {
+		t.Fatal("反馈页的列表要能收起，同一组同时只展开一条")
+	}
+	if _, body := f.do(t, "GET", "/zh/task/"+itoa(f.ids["late"]), nil, "pw"); strings.Contains(body, `name="msgs"`) || !strings.Contains(body, "正文") {
+		t.Fatal("任务页上的反馈照常全部显示")
+	}
+}
+
 func TestMessagePost(t *testing.T) {
 	f := setup(t)
 	long := strings.Repeat("字", 30)

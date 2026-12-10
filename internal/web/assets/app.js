@@ -61,7 +61,13 @@ if (msgLink) {
   const seen = Number(localStorage.getItem(key) || 0);
   if (msgLink.getAttribute('aria-current') === 'page') {
     // 先按上次记下的时间标出新的几条再更新记录：这次打开时红点留着，下次打开才消失
-    for (const li of document.querySelectorAll('[data-item-at]')) li.querySelector('[data-item-dot]').hidden = Number(li.dataset.itemAt) <= seen;
+    for (const li of document.querySelectorAll('[data-item-at]')) {
+      const dot = li.querySelector('[data-item-dot]');
+      if (Number(li.dataset.itemAt) > seen) {
+        dot.setAttribute('data-new', '');
+        dot.title = dot.dataset.newTitle;
+      }
+    }
     localStorage.setItem(key, String(at));
   } else msgLink.querySelector('[data-msg-dot]').hidden = at <= seen;
 }
