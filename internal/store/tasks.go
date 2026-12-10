@@ -101,6 +101,8 @@ type Task struct {
 	AutoDone bool
 	// UpdatedBy 是最后一次改它的是谁：ByAuto（后台整理）、ByManual（命令行），空表示更早的版本没记
 	UpdatedBy string
+	// Follows 是这条接着做的那条任务：那条完成后，同一件事上追加、返修、再调整的工作另建成这条
+	Follows int64
 }
 
 const (
@@ -108,7 +110,7 @@ const (
 	ByManual = "manual"
 )
 
-// Patch 里为 nil 的字段不改。WaitTask 为 0 表示清掉。
+// Patch 里为 nil 的字段不改。WaitTask、Follows 为 0 表示清掉。
 type Patch struct {
 	Title     *string
 	Status    *Status
@@ -117,6 +119,7 @@ type Patch struct {
 	Due       *string
 	PlanStart *string
 	WaitTask  *int64
+	Follows   *int64
 	WaitNote  *string
 	Source    *string
 	Private   *bool
@@ -144,7 +147,8 @@ type Log struct {
 }
 
 const taskCols = `id, project, title, status, stage, progress, COALESCE(wait_task, 0), wait_note, source,
-private, cancel_reason, plan_start, due, due_first, due_changes, started_at, done_at, last_session, created_at, updated_at, auto_done, updated_by`
+private, cancel_reason, plan_start, due, due_first, due_changes, started_at, done_at, last_session, created_at, updated_at, auto_done, updated_by,
+COALESCE(follows, 0)`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -152,7 +156,7 @@ func scanTask(r scanner) (Task, error) {
 	var t Task
 	err := r.Scan(&t.ID, &t.Project, &t.Title, &t.Status, &t.Stage, &t.Progress, &t.WaitTask, &t.WaitNote, &t.Source,
 		&t.Private, &t.CancelReason, &t.PlanStart, &t.Due, &t.DueFirst, &t.DueChanges, &t.StartedAt, &t.DoneAt,
-		&t.LastSession, &t.CreatedAt, &t.UpdatedAt, &t.AutoDone, &t.UpdatedBy)
+		&t.LastSession, &t.CreatedAt, &t.UpdatedAt, &t.AutoDone, &t.UpdatedBy, &t.Follows)
 	return t, err
 }
 
@@ -289,6 +293,18 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 		}
 		t.WaitTask = *p.WaitTask
 	}
+	if p.Follows != nil {
+		if *p.Follows != 0 {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM tasks WHERE id = ?`, *p.Follows).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return fmt.Errorf("task #%d: %w", *p.Follows, ErrNotFound)
+			}
+		}
+		t.Follows = *p.Follows
+	}
 	if p.WaitNote != nil {
 		t.WaitNote = trim(p.WaitNote)
 	}
@@ -365,9 +381,9 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 	}
 	_, err := tx.Exec(`UPDATE tasks SET title = ?, status = ?, stage = ?, progress = ?, wait_task = NULLIF(?, 0), wait_note = ?,
 source = ?, private = ?, cancel_reason = ?, plan_start = ?, due = ?, due_first = ?, due_changes = ?,
-started_at = ?, done_at = ?, last_session = ?, updated_at = ?, auto_done = ?, updated_by = ? WHERE id = ?`,
+started_at = ?, done_at = ?, last_session = ?, updated_at = ?, auto_done = ?, updated_by = ?, follows = NULLIF(?, 0) WHERE id = ?`,
 		t.Title, t.Status, t.Stage, t.Progress, t.WaitTask, t.WaitNote, t.Source, t.Private, t.CancelReason,
-		t.PlanStart, t.Due, t.DueFirst, t.DueChanges, t.StartedAt, t.DoneAt, t.LastSession, t.UpdatedAt, t.AutoDone, t.UpdatedBy, t.ID)
+		t.PlanStart, t.Due, t.DueFirst, t.DueChanges, t.StartedAt, t.DoneAt, t.LastSession, t.UpdatedAt, t.AutoDone, t.UpdatedBy, t.Follows, t.ID)
 	if err != nil {
 		return err
 	}
@@ -742,7 +758,8 @@ func (s *Store) replaceSource(old, name string) error {
 // taskChildTables 是按 task_id 挂在任务上的表，删任务、删项目时一起删
 var taskChildTables = []string{"task_logs", "task_commits", "task_sessions", "corrections", "task_checks", "task_loads"}
 
-// DeleteTask 删掉任务和它的记录、提交、会话、纠正。在等它的任务改成不等任何任务，针对它的留言改成不挂任务，留言本身留着。
+// DeleteTask 删掉任务和它的记录、提交、会话、纠正。在等它的任务改成不等任何任务，接着它做的任务去掉这层关联，
+// 针对它的留言改成不挂任务，留言本身留着。
 func (s *Store) DeleteTask(id int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -750,6 +767,9 @@ func (s *Store) DeleteTask(id int64) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`UPDATE tasks SET wait_task = NULL WHERE wait_task = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE tasks SET follows = NULL WHERE follows = ?`, id); err != nil {
 		return err
 	}
 	// 留言不挂任务后按项目送，项目取这条任务的
@@ -773,7 +793,7 @@ func (s *Store) DeleteTask(id int64) error {
 
 // MergeTask 把任务 from 并进同一项目的任务 into，再删掉 from。
 // from 的进展挪到 into 的轨迹里，只留文字：状态、期限的标记是 from 自己的，留着会在 into 里显示一个不属于它的「已完成」。
-// 提交、会话、纠正、检查、留言都改挂 into；在等 from 的任务改成等 into。into 的开始时间取两条里早的那个。
+// 提交、会话、纠正、检查、留言都改挂 into；在等 from 的任务改成等 into，接着 from 做的改成接着 into。into 的开始时间取两条里早的那个。
 func (s *Store) MergeTask(from, into int64) error {
 	if from == into {
 		return errors.New("cannot merge a task into itself")
@@ -814,6 +834,7 @@ func (s *Store) MergeTask(from, into int64) error {
 		`UPDATE corrections SET task_id = :into WHERE task_id = :from`,
 		`UPDATE messages SET task_id = :into WHERE task_id = :from`,
 		`UPDATE tasks SET wait_task = CASE id WHEN :into THEN NULL ELSE :into END WHERE wait_task = :from`,
+		`UPDATE tasks SET follows = CASE id WHEN :into THEN NULL ELSE :into END WHERE follows = :from`,
 		`UPDATE tasks SET started_at = :start, updated_at = :now WHERE id = :into`,
 		`DELETE FROM tasks WHERE id = :from`,
 	} {
@@ -833,7 +854,7 @@ func (s *Store) DeleteProject(root string) error {
 	}
 	defer tx.Rollback()
 	const ids = `(SELECT id FROM tasks WHERE project = ?)`
-	qs := []string{`UPDATE tasks SET wait_task = NULL WHERE wait_task IN ` + ids}
+	qs := []string{`UPDATE tasks SET wait_task = NULL WHERE wait_task IN ` + ids, `UPDATE tasks SET follows = NULL WHERE follows IN ` + ids}
 	for _, t := range taskChildTables {
 		qs = append(qs, `DELETE FROM `+t+` WHERE task_id IN `+ids)
 	}

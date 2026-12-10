@@ -97,6 +97,8 @@
     "f_due": "Due",
     "f_done": "Completed",
     "f_commits": "Commits",
+    "f_follows": "Follows",
+    "f_followups": "Follow-ups",
     "changed": "Changed {n}×, originally {d}",
     "urg_normal": "Normal",
     "urg_soon": "Soon",

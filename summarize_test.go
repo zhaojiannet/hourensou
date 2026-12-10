@@ -381,6 +381,50 @@ func TestSummarizeApplyGuards(t *testing.T) {
 	}
 }
 
+func TestSummarizeFollowsOnlyDoneTaskOfProject(t *testing.T) {
+	e := testEnv(t)
+	root, other := t.TempDir(), t.TempDir()
+	done, doing := store.Done, store.Doing
+	shipped, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("出库一页办完"), Status: &done})
+	unfinished, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("还在做的"), Status: &doing})
+	foreign, _ := e.st.AddTask(other, "s1", store.Patch{Title: ptrS("别的项目做完的"), Status: &done})
+	justDone, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("这段对话里刚做完的"), Status: &doing})
+	auto := true
+	pushing, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("等推送的"), Status: &doing, AutoDone: &auto})
+
+	ops := fmt.Sprintf(`{"ops":[
+{"action":"add","title":"发货邮件可关","status":"doing","follows":%d,"log":"上线后追加"},
+{"action":"add","title":"接着没做完的","status":"doing","follows":%d,"log":"x"},
+{"action":"add","title":"接着别的项目的","status":"doing","follows":%d,"log":"y"},
+{"action":"update","id":%d,"status":"done","log":"做完了"},
+{"action":"add","title":"接着刚做完的","status":"doing","follows":%d,"log":"z"},
+{"action":"add","title":"接着等推送的","status":"doing","follows":%d,"log":"w"}]}`, shipped, unfinished, foreign, justDone, justDone, pushing)
+	s, _ := testSummarizer(t, e, func(string) (string, error) { return ops, nil })
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "部署了以后改单会发邮件吗")
+	s.tick(context.Background())
+
+	tasks, _ := e.st.Tasks(root)
+	got := map[string]store.Task{}
+	for _, tk := range tasks {
+		got[tk.Title] = tk
+	}
+	if got["发货邮件可关"].Follows != shipped {
+		t.Errorf("完成后另建的记下接着哪条: %+v", got["发货邮件可关"])
+	}
+	if got["接着没做完的"].ID == 0 || got["接着没做完的"].Follows != 0 {
+		t.Errorf("没完成的那条应接着记，不记成后续: %+v", got["接着没做完的"])
+	}
+	if got["接着别的项目的"].ID == 0 || got["接着别的项目的"].Follows != 0 {
+		t.Errorf("只认这个项目给模型看过的任务: %+v", got["接着别的项目的"])
+	}
+	if got["接着刚做完的"].Follows != justDone {
+		t.Errorf("同一批里前面的 op 刚标完成的也能接着: %+v", got["接着刚做完的"])
+	}
+	if got["接着等推送的"].Follows != pushing {
+		t.Errorf("等推送、上线后自动完成的算做完了: %+v", got["接着等推送的"])
+	}
+}
+
 func TestSummarizeSkipsExcludedKeepsClaudeReport(t *testing.T) {
 	e := testEnv(t)
 	root := t.TempDir()

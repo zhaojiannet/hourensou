@@ -217,6 +217,8 @@ CREATE TABLE task_loads (
 );
 `, `
 ALTER TABLE task_commits ADD COLUMN root TEXT NOT NULL DEFAULT '';
+`, `
+ALTER TABLE tasks ADD COLUMN follows INTEGER REFERENCES tasks(id);
 `}
 
 func (s *Store) migrate() error {

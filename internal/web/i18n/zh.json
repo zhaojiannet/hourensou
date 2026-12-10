@@ -96,6 +96,8 @@
     "f_due": "预计完成",
     "f_done": "完成时间",
     "f_commits": "相关提交",
+    "f_follows": "接着",
+    "f_followups": "后续",
     "changed": "改过 {n} 次，最早定的是 {d}",
     "urg_normal": "普通",
     "urg_soon": "尽快",

@@ -195,6 +195,41 @@ func TestDeleteTaskClearsBlockedOn(t *testing.T) {
 	}
 }
 
+func TestFollows(t *testing.T) {
+	s := open(t)
+	a, _ := s.AddTask("/p", "", Patch{Title: ptr("a"), Status: ptr(Done)})
+	b, err := s.AddTask("/p", "", Patch{Title: ptr("b"), Status: ptr(Doing), Follows: ptr(a)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task, _ := s.Task(b); task.Follows != a {
+		t.Fatalf("新建时记下接着哪条做: %+v", task)
+	}
+	if err := s.UpdateTask(b, "", Patch{Follows: ptr(int64(999))}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("接着的任务要存在: %v", err)
+	}
+	if err := s.UpdateTask(b, "", Patch{Log: "接着做"}); err != nil {
+		t.Fatal(err)
+	}
+	if task, _ := s.Task(b); task.Follows != a {
+		t.Errorf("没给 Follows 的更新不动这层关联: %+v", task)
+	}
+
+	c, _ := s.AddTask("/p", "", Patch{Title: ptr("c"), Status: ptr(Done)})
+	if err := s.MergeTask(a, c); err != nil {
+		t.Fatal(err)
+	}
+	if task, _ := s.Task(b); task.Follows != c {
+		t.Errorf("接着的那条并进别的任务后，改成接着合并后那条: %+v", task)
+	}
+	if err := s.DeleteTask(c); err != nil {
+		t.Fatal(err)
+	}
+	if task, _ := s.Task(b); task.Follows != 0 || task.Status != Doing {
+		t.Errorf("接着的那条删掉后只去掉关联: %+v", task)
+	}
+}
+
 func TestMergeTask(t *testing.T) {
 	s := open(t)
 	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.Local)

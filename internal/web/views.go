@@ -456,12 +456,20 @@ type taskPage struct {
 	DueLate  bool
 	Changed  string
 	Commits  []string
+	// Follows 是这条接着做的任务，Followups 是接着这条做的任务；不公开、已取消的不列
+	Follows   *taskLink
+	Followups []taskLink
 	// 本机打开时显示编辑、合并、删除按钮
 	Local  bool
 	Saved  bool
 	Merged bool
 	// Merge 是能把这条并进去的任务
 	Merge []opt
+}
+
+type taskLink struct {
+	ID    int64
+	Title string
 }
 
 // mergeTargets 列出能把 t 并进去的任务：同一项目、没取消的，最近有变化的在前
@@ -559,6 +567,14 @@ func (s *Server) taskPage(sn *snapshot, l *Lang, t store.Task) (taskPage, error)
 		p.DueLate = sn.overdueDays(t) > 0
 		if t.DueChanges > 0 {
 			p.Changed = l.T("changed", "n", t.DueChanges, "d", MDString(t.DueFirst))
+		}
+	}
+	if f, ok := sn.byID[t.Follows]; ok && sn.shown(f) {
+		p.Follows = &taskLink{f.ID, f.Title}
+	}
+	for _, o := range sn.tasks {
+		if o.Follows == t.ID && sn.shown(o) {
+			p.Followups = append(p.Followups, taskLink{o.ID, o.Title})
 		}
 	}
 	p.Commits, err = s.st.Commits(t.ID)

@@ -29,7 +29,7 @@ const (
 	modelTimeout   = 5 * time.Minute
 	summarizeRetry = 10 * time.Minute
 	renderLimit    = 60000
-	// 已完成的任务回头看几天，会话里接着做同一件事时能续上
+	// 已完成的任务也给模型看几天：对话里再提到时不重复登记，完成后接着做的事知道要另建
 	recentDone = 14 * 24 * time.Hour
 	// 还没挂任务的反馈只给模型看这么久以内提的最近几条，每条截短：问进度这类回复完就了结的反馈不会挂任务，
 	// 会一直留在候选里，不加限制会把提示词撑大到调用失败
@@ -616,9 +616,10 @@ const summarizeSystem = `你替一位开发者维护一个给别人看的工作�
 
 什么算一个任务：用户要求做的一件事（新功能、改进、修问题、排查、调研、部署、数据处理等），看进度的人会关心它的进展。闲聊、纯问答、问 Claude 怎么用、确认一个小事实这类不建任务。用户说先记下、以后做的也要登记。
 
-一个会话基本只办一件事，看板上就是一条任务。这个会话已经有任务（this_session 为 true）时，这段对话里做的事都记进那一条的 log：调研、讲清楚现状、梳理差异、出对照表、查数据、定规则和方案、做预览、改代码、上线，都是这件事的进展，不另建任务。那条已经 done、对话又接着推进时，把 status 改回 doing 继续记。那条的标题只写了其中一步（比如「梳理……的差异」「调研……的做法」「……规则定稿」）时，给 title 改成需求本身。只有用户在这个会话里明确提出一件跟原来毫不相干的新需求（换了一个功能、换了项目）时才另建。
+一个会话基本只办一件事，看板上就是一条任务。这个会话已经有任务（this_session 为 true）时，这段对话里做的事都记进那一条的 log：调研、讲清楚现状、梳理差异、出对照表、查数据、定规则和方案、做预览、改代码、上线，都是这件事的进展，不另建任务。那条的标题只写了其中一步（比如「梳理……的差异」「调研……的做法」「……规则定稿」）时，给 title 改成需求本身。那条还没完成时，只有用户在这个会话里明确提出一件跟原来毫不相干的新需求（换了一个功能、换了项目）才另建。
+那条已经 done 的，保持 done，不改回 doing：完成以后对话里再做的事（追加的要求、修刚做完的东西里的问题、按反馈再调整）另建一条，标题写这件新的事，follows 填原来那条的任务号。例外是那次 done 标早了、事情其实没做完：用户说还没做完，或者标 done 时只做完了中间一步（只查清了原因、只出了方案），对话接着做的还是这件事，这时改回 doing 继续记在那一条，不另建。
 这个会话还没有任务时，按用户在这个会话里最先提的需求建一条，标题写需求本身，不写当前正在做的那一步。
-会话以外的现有任务：对话接着做的是其中某一件（哪怕说法不同、修上一轮的问题、按用户反馈调整），就更新那一条，不要重复建。什么都不用改就返回空数组。
+会话以外的现有任务：对话接着做的是其中某一件（哪怕说法不同、修上一轮的问题、按用户反馈调整），就更新那一条，不要重复建；那一条已经 done 的，照上面的规矩另建并填 follows。什么都不用改就返回空数组。
 别处在等的事：这段对话做的正是「各项目里受阻、在等别处的任务」里某几条在等的事（比如那边把需求交给了这个会话来实现），在登记这件事的那条 op 里给 awaited_by 填那几条的任务号，它们会改成等这件事完成。拿不准不给。
 
 ` + statusRules + `
@@ -634,7 +635,7 @@ const statusRules = `状态：
 - planned：定了要做，还没开始，也没说哪天做。用户只说以后再做、先记下、没说哪天的都是 planned，哪怕同时在等外部答复（比如等设计稿出来再动手）
 - scheduled：说了哪天开始做，同时给 start（YYYY-MM-DD）。「明天」「周末」「下周一」这类说法按给你的今天日期换算，周末取最近的周六，今天就是周六、周日时取今天；带条件的「周末有空再做」「下周一不忙就做」也算说了哪天
 - doing：已经开始做、还没做完。同时给 stage 说做到哪一步：dev 开发中；verify 代码改完，页面效果或测试还没确认；commit 确认过了，还没提交
-- done：做完了。要改代码的事提交了就是 done，同时把这件事的提交号填进 commits（只能用给你的提交列表里的提交号）；推送、部署由程序核对，没上线的程序会留在进行中。不用改代码的事（排查、调研、回答清楚了）做完就是 done；但排查、调研只是为后面定方案、改代码做准备的，只算这件事的一步，不标 done
+- done：做完了。要改代码的事提交了就是 done，同时把这件事的提交号填进 commits（只能用给你的提交列表里的提交号）；推送、部署由程序核对，没上线的程序会留在进行中。不用改代码的事（排查、调研、回答清楚了）做完就是 done；但排查、调研、定方案只是为后面改代码做准备的，只算这件事的一步，方案写完、发布了也不标 done
 - cancelled：用户明确说不做了，同时给 cancel_reason
 受阻：doing 的任务自己推进不了、在等别的任务、别人操作或外部回复时，给 wait_note（一句短话说在等什么）或 wait_task（在等的任务号）；卡住的事解决了给 unblock。等用户自己确认、验证、提交不算受阻，用 stage 表示。
 检查：对话里给这件事跑了代码审查（比如 /code-review）或 e2e 测试时给 checks，每种一条：kind 是 review 或 e2e；result 是 pass（通过，或发现的问题都已处理）或 fail（还有没处理的问题、测试没过），fail 时 note 用一句话说没过在哪。任务已有的 checks 里是 fail，对话里把那些问题修完了，或讲清理由决定不改，也给这种检查 pass，note 写怎么处理的，比如「2 处已修、2 处说明理由不改」。没跑审查、也没处理没过的问题就不给，不是每件事都要审查、跑 e2e。
@@ -668,6 +669,7 @@ type op struct {
 	WaitTask     int64    `json:"wait_task"`
 	Unblock      bool     `json:"unblock"`
 	AwaitedBy    []int64  `json:"awaited_by"`
+	Follows      int64    `json:"follows"`
 	Checks       []check  `json:"checks"`
 	Start        string   `json:"start"`
 	Due          string   `json:"due"`
@@ -700,6 +702,7 @@ var summarySchema = strings.NewReplacer(
 "wait_task":{"type":"integer","description":"受阻时在等的另一条任务的任务号"},
 "unblock":{"type":"boolean","description":"受阻的事解决了"},
 "awaited_by":{"type":"array","items":{"type":"integer"},"description":"别处在等这件事的受阻任务的任务号"},
+"follows":{"type":"integer","description":"add 时：这件事是接着哪条已完成的任务做的，填那条的任务号"},
 "checks":{"type":"array","items":{"type":"object","properties":{
 "kind":{"type":"string","enum":CHECK_KINDS},
 "result":{"type":"string","enum":CHECK_RESULTS},
@@ -845,6 +848,12 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 	if cur == nil {
 		if p.Status == nil {
 			p.Status = &status
+		}
+		// tasks 是整理前的样子，同一批里前面的 op 可能刚把那条标完成，状态要看库里现在的；在等推送、上线后自动完成的也算做完了
+		if o.Follows != 0 && slices.ContainsFunc(tasks, func(t store.Task) bool { return t.ID == o.Follows }) {
+			if f, err := s.e.st.Task(o.Follows); err == nil && (f.Status == store.Done || f.AutoDone) {
+				p.Follows = &o.Follows
+			}
 		}
 		s.e.holdDone(p.CommitList(root), &p)
 		id, err := s.e.st.AddTask(root, session, p)

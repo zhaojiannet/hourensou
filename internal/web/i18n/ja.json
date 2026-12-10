@@ -96,6 +96,8 @@
     "f_due": "完了予定",
     "f_done": "完了日時",
     "f_commits": "関連コミット",
+    "f_follows": "前のタスク",
+    "f_followups": "続きのタスク",
     "changed": "変更 {n} 回、当初の予定は {d}",
     "urg_normal": "通常",
     "urg_soon": "早めに",

@@ -41,6 +41,8 @@
 <dl class="{{c "panel"}} {{c "divide"}}">
 {{/* 每行同一个结构：标签不折行，值靠右；提交编号的行高跟文字一样，多个编号换行时第一行仍跟标签对齐 */}}
 {{- range .Info}}<div class="flex items-start justify-between gap-4 px-4 py-2.5"><dt class="shrink-0 whitespace-nowrap {{c "muted"}}">{{.K}}</dt><dd class="min-w-0 text-right">{{.V}}</dd></div>{{end}}
+{{- with .Follows}}<div class="flex items-start justify-between gap-4 px-4 py-2.5"><dt class="shrink-0 whitespace-nowrap {{c "muted"}}">{{$l.T "f_follows"}}</dt><dd class="min-w-0 text-right"><a class="{{c "inline"}}" href="{{$l.Base}}/task/{{.ID}}">{{.Title}}</a></dd></div>{{end}}
+{{- with .Followups}}<div class="flex items-start justify-between gap-4 px-4 py-2.5"><dt class="shrink-0 whitespace-nowrap {{c "muted"}}">{{$l.T "f_followups"}}</dt><dd class="flex min-w-0 flex-col items-end gap-1 text-right">{{range .}}<a class="{{c "inline"}}" href="{{$l.Base}}/task/{{.ID}}">{{.Title}}</a>{{end}}</dd></div>{{end}}
 <div class="flex items-start justify-between gap-4 px-4 py-2.5"><dt class="shrink-0 whitespace-nowrap {{c "muted"}}">{{.DueLabel}}</dt><dd class="min-w-0 text-right"><span class="tabular-nums{{if .DueLate}} {{c "late"}}{{end}}">{{.Due}}</span>{{if .Changed}}<span class="mt-0.5 block {{c "small"}} {{c "muted"}}">{{.Changed}}</span>{{end}}</dd></div>
 {{- if .Commits}}<div class="flex items-start justify-between gap-4 px-4 py-2.5"><dt class="shrink-0 whitespace-nowrap {{c "muted"}}">{{$l.T "f_commits"}}</dt><dd class="flex min-w-0 flex-wrap justify-end gap-1.5">{{range .Commits}}<code class="rounded-sm bg-zinc-950/5 px-1.5 font-mono text-xs/6 dark:bg-white/10">{{.}}</code>{{end}}</dd></div>{{end}}
 </dl>

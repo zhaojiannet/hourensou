@@ -402,6 +402,31 @@ func TestTaskPage(t *testing.T) {
 	}
 }
 
+func TestTaskPageLinksFollowups(t *testing.T) {
+	f := setup(t)
+	orig, err := f.st.Task(f.ids["member"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _ := f.st.AddTask(orig.Project, "", store.Patch{Title: ptr("账号接口加限流"), Status: ptr(store.Doing), Follows: &orig.ID})
+	f.st.AddTask(orig.Project, "", store.Patch{Title: ptr("不公开的后续"), Status: ptr(store.Doing), Follows: &orig.ID, Private: ptr(true)})
+
+	_, body := f.do(t, "GET", "/zh/task/"+itoa(next), nil, "pw")
+	if !strings.Contains(body, ">接着</dt>") || !strings.Contains(body, `href="/zh/task/`+itoa(orig.ID)+`">acme-site 账号接口</a>`) {
+		t.Error("后续任务的详情页应链接到它接着做的那条")
+	}
+	_, body = f.do(t, "GET", "/zh/task/"+itoa(orig.ID), nil, "pw")
+	if !strings.Contains(body, ">后续</dt>") || !strings.Contains(body, `href="/zh/task/`+itoa(next)+`">账号接口加限流</a>`) {
+		t.Error("原来那条的详情页应列出接着它做的任务")
+	}
+	if strings.Contains(body, "不公开的后续") {
+		t.Error("不公开的后续任务不列")
+	}
+	if strings.Contains(body, ">接着</dt>") {
+		t.Error("没有接着别的任务做的，不显示这一行")
+	}
+}
+
 func TestNavCarriesLatestMessageTimeForRedDot(t *testing.T) {
 	f := setup(t)
 	if _, body := f.do(t, "GET", "/zh/", nil, "pw"); !strings.Contains(body, `data-msg-at="0"`) {
