@@ -9,6 +9,7 @@
     "nav_week": "Weekly",
     "nav_msg": "Feedback",
     "msg_new": "New feedback or replies",
+    "msg_item_new": "New or replied since you last opened Feedback",
     "updated": "Updated {t}",
     "lang": "Language",
     "footer": "Read-only page. To ask for something, use the Feedback page.",

@@ -578,10 +578,12 @@ type msgView struct {
 	Body    string
 	Reply   string
 	ReplyAt string
+	// At 是新增或收到回复的时间，比这个浏览器上次打开反馈页时新的在列表上亮红点
+	At int64
 }
 
 func (sn *snapshot) msgView(l *Lang, m store.Message) msgView {
-	v := msgView{ID: m.ID, Unsent: m.DeliveredAt == 0, Body: sn.text(m.Body), Reply: sn.text(m.Reply)}
+	v := msgView{ID: m.ID, Unsent: m.DeliveredAt == 0, Body: sn.text(m.Body), Reply: sn.text(m.Reply), At: max(m.CreatedAt, m.RepliedAt)}
 	switch {
 	case m.TaskID != 0:
 		t, ok := sn.byID[m.TaskID]

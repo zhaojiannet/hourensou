@@ -414,6 +414,9 @@ func TestNavCarriesLatestMessageTimeForRedDot(t *testing.T) {
 	if _, body := f.do(t, "GET", "/zh/week", nil, "pw"); !strings.Contains(body, want) {
 		t.Fatalf("每一页的导航都应带上最后一条反馈的时间 %s", want)
 	}
+	if _, body := f.do(t, "GET", "/zh/message", nil, "pw"); !strings.Contains(body, `data-item-at="`+strconv.FormatInt(f.st.Now().Unix(), 10)+`"`) {
+		t.Fatal("反馈列表的每条都应带上新增或回复的时间，比上次打开时新的亮红点")
+	}
 }
 
 func TestMessageStatusFollowsLinkedTask(t *testing.T) {

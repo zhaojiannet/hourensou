@@ -58,8 +58,12 @@ const msgLink = document.querySelector('a[data-msg-at]');
 if (msgLink) {
   const key = 'hourensou-msg-seen';
   const at = Number(msgLink.dataset.msgAt);
-  if (msgLink.getAttribute('aria-current') === 'page') localStorage.setItem(key, String(at));
-  else msgLink.querySelector('[data-msg-dot]').hidden = at <= Number(localStorage.getItem(key) || 0);
+  const seen = Number(localStorage.getItem(key) || 0);
+  if (msgLink.getAttribute('aria-current') === 'page') {
+    // 先按上次记下的时间标出新的几条再更新记录：这次打开时红点留着，下次打开才消失
+    for (const li of document.querySelectorAll('[data-item-at]')) li.querySelector('[data-item-dot]').hidden = Number(li.dataset.itemAt) <= seen;
+    localStorage.setItem(key, String(at));
+  } else msgLink.querySelector('[data-msg-dot]').hidden = at <= seen;
 }
 
 // 今天完成的任务标题左边的蓝点：点开过的记在这个浏览器里不再亮。只留页面上还亮着的编号，第二天这些任务不算今天完成，记录也随之清掉
