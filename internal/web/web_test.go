@@ -416,6 +416,62 @@ func TestNavCarriesLatestMessageTimeForRedDot(t *testing.T) {
 	}
 }
 
+func TestMessageStatusFollowsLinkedTask(t *testing.T) {
+	f := setup(t)
+	add := func(task int64, reply bool) store.Message {
+		id, err := f.st.AddMessage(store.Message{Body: "x", TaskID: task})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reply {
+			f.st.Reply(id, "s1", "收到，下周做")
+		}
+		m, _ := f.st.Message(id)
+		return m
+	}
+	f.st.UpdateTask(f.ids["member"], "s1", store.Patch{Status: ptr(store.Cancelled), Reason: ptr("不做了")})
+	f.st.Now = func() time.Time { return f.server.now().Add(-time.Hour) }
+	finishing := add(f.ids["late"], false)
+	f.st.Now = func() time.Time { return f.server.now() }
+	f.st.UpdateTask(f.ids["late"], "s1", store.Patch{Status: ptr(store.Done)})
+	done, _ := f.st.Message(finishing.ID)
+	pending := add(f.ids["blocked"], true)
+	l := f.server.langs["zh"]
+	sn, err := f.server.snapshot(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name       string
+		m          store.Message
+		kind, text string
+	}{
+		{"任务没完成时回复了也不算办完", pending, "doing", "已回复"},
+		{"任务在反馈之后完成就是已完成，没回复也一样", done, "done", "已完成"},
+		{"挂到早就完成的任务上，按没挂任务看", add(f.ids["done"], false), "wait", "未送达"},
+		{"任务取消了", add(f.ids["member"], true), "sched", "已取消"},
+		{"没挂任务的回复了就算了结", add(0, true), "done", "已回复"},
+		{"没挂任务、没人确认", add(0, false), "wait", "未送达"},
+	} {
+		if v := sn.msgView(l, c.m); v.Kind != c.kind || v.Status != c.text {
+			t.Errorf("%s: kind=%s status=%s", c.name, v.Kind, v.Status)
+		}
+	}
+}
+
+func TestMessageEditOffersDoneTasks(t *testing.T) {
+	f := setup(t)
+	f.local = true
+	id, _ := f.st.AddMessage(store.Message{Body: strings.Repeat("字", 30)})
+	_, body := f.do(t, "GET", "/zh/message/"+itoa(id)+"/edit", nil, "pw")
+	if !strings.Contains(body, `<option value="`+itoa(f.ids["done"])+`"`) {
+		t.Fatal("改反馈时要能挂到已完成的任务上")
+	}
+	if _, body := f.do(t, "GET", "/zh/message", nil, "pw"); strings.Contains(body, `<option value="`+itoa(f.ids["done"])+`"`) {
+		t.Fatal("写新反馈时仍然不列已完成的任务")
+	}
+}
+
 func TestMessagePost(t *testing.T) {
 	f := setup(t)
 	long := strings.Repeat("字", 30)

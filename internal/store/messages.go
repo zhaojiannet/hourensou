@@ -88,6 +88,18 @@ func (s *Store) Pending() ([]Message, error) {
 	return s.messages(`SELECT ` + msgCols + ` FROM messages WHERE delivered_at = 0 ORDER BY id`)
 }
 
+// Unlinked 返回 since 以后提的、还没挂到任务上的反馈，最多 limit 条：属于 project 的，加上新需求没选项目的，新的在前。
+func (s *Store) Unlinked(project string, since int64, limit int) ([]Message, error) {
+	return s.messages(`SELECT `+msgCols+` FROM messages WHERE task_id IS NULL AND (project = ? OR project = '') AND created_at >= ? ORDER BY id DESC LIMIT ?`,
+		project, since, limit)
+}
+
+// LinkMessage 把还没挂任务的反馈挂到 taskID 上，项目跟着改成任务的项目。已经挂了任务的不改，以人手挂的为准。
+func (s *Store) LinkMessage(id, taskID int64, project string) error {
+	_, err := s.db.Exec(`UPDATE messages SET task_id = ?, project = ? WHERE id = ? AND task_id IS NULL`, taskID, project, id)
+	return err
+}
+
 // LatestMessageAt 返回反馈最后一次新增或收到回复的时间，没有反馈时为 0。
 func (s *Store) LatestMessageAt() (int64, error) {
 	var t int64

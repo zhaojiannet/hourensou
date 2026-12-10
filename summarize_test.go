@@ -147,6 +147,44 @@ func TestSummarizeKeepsSessionProjectOutsideGit(t *testing.T) {
 	}
 }
 
+func TestSummarizeLinksOnlyListedFeedbackToTask(t *testing.T) {
+	e := testEnv(t)
+	root := paths.Clean(t.TempDir())
+	now := e.st.Now()
+	e.st.Now = func() time.Time { return now.Add(-recentFeedback - time.Hour) }
+	old, _ := e.st.AddMessage(store.Message{Body: "很久以前的需求：导出改成按月"})
+	e.st.Now = func() time.Time { return now }
+	mine, _ := e.st.AddMessage(store.Message{Body: "希望导出能\n按月分文件", Project: root})
+	unsure, _ := e.st.AddMessage(store.Message{Body: "不确定项目的需求"})
+	other, _ := e.st.AddMessage(store.Message{Body: "别的项目的需求", Project: "/w/other"})
+	long, _ := e.st.AddMessage(store.Message{Body: strings.Repeat("长", feedbackClip+100), Project: root})
+	s, prompts := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"add","title":"导出按月分文件","status":"doing","log":"开始做","feedback":[%d,%d,%d]}]}`, mine, other, old), nil
+	})
+	writeTranscript(t, s, "s1", root, now.Add(-10*time.Minute), "按反馈把导出改成按月分文件")
+	s.tick(context.Background())
+
+	p := (*prompts)[0]
+	if !strings.Contains(p, fmt.Sprintf(`"id": %d`, mine)) || !strings.Contains(p, `"body": "希望导出能 按月分文件"`) || !strings.Contains(p, fmt.Sprintf(`"id": %d`, unsure)) {
+		t.Fatalf("这个项目和没选项目的反馈都要列给模型:\n%s", p)
+	}
+	if strings.Contains(p, "别的项目的需求") || strings.Contains(p, "很久以前的需求") || strings.Contains(p, strings.Repeat("长", feedbackClip+1)) {
+		t.Fatalf("别的项目和太早的反馈不该列:\n%s", p)
+	}
+	tasks, _ := e.st.Tasks(root)
+	if len(tasks) != 1 {
+		t.Fatalf("tasks = %+v", tasks)
+	}
+	if m, _ := e.st.Message(mine); m.TaskID != tasks[0].ID || m.Project != root {
+		t.Fatalf("列给模型的反馈应挂到新任务上: %+v", m)
+	}
+	for _, id := range []int64{other, old, unsure, long} {
+		if m, _ := e.st.Message(id); m.TaskID != 0 {
+			t.Fatalf("没列给模型或模型没选的反馈不能挂: %+v", m)
+		}
+	}
+}
+
 func TestSummarizeWaitsForIdle(t *testing.T) {
 	e := testEnv(t)
 	s, prompts := testSummarizer(t, e, func(string) (string, error) { return `{"ops":[]}`, nil })

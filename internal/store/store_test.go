@@ -601,6 +601,26 @@ func TestProcsAndReplies(t *testing.T) {
 	}
 }
 
+func TestLinkMessageKeepsExistingLink(t *testing.T) {
+	s := open(t)
+	a, _ := s.AddTask("/p", "", Patch{Title: ptr("a")})
+	b, _ := s.AddTask("/p", "", Patch{Title: ptr("b")})
+	free, _ := s.AddMessage(Message{Body: "新需求"})
+	manual, _ := s.AddMessage(Message{Body: "人手挂好的", TaskID: a, Project: "/p"})
+	if err := s.LinkMessage(free, b, "/p"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LinkMessage(manual, b, "/p"); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s.Message(free); m.TaskID != b || m.Project != "/p" {
+		t.Fatalf("没挂任务的应挂上并改项目: %+v", m)
+	}
+	if m, _ := s.Message(manual); m.TaskID != a {
+		t.Fatalf("已经挂了任务的不该被自动关联改掉: %+v", m)
+	}
+}
+
 func TestLatestMessageAtCountsNewMessagesAndReplies(t *testing.T) {
 	s := open(t)
 	if got, err := s.LatestMessageAt(); err != nil || got != 0 {

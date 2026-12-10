@@ -69,7 +69,7 @@ func (s *summarizer) resolveWait(ctx context.Context, cfg config.Config, t, targ
 	ops := slices.DeleteFunc(res.Ops, func(o op) bool { return o.Action != "update" || o.ID != t.ID })
 	label := fmt.Sprintf("wait #%d", t.ID)
 	s.scrubMoney(ctx, cfg, label, ops)
-	s.apply(cfg, label, "", t.Project, []store.Task{t}, nil, 0, ops, nil)
+	s.apply(cfg, label, "", t.Project, []store.Task{t}, nil, 0, ops, nil, nil)
 	// 模型没给 unblock 也要解除，不然这条每轮都会再问一遍
 	cur, err := s.e.st.Task(t.ID)
 	if err != nil {

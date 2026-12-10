@@ -101,7 +101,7 @@ func (s *summarizer) review(ctx context.Context, cfg config.Config, root string)
 	// 复查只改现有任务，新建交给会话整理，免得凭零散的回复建出重复任务
 	ops := slices.DeleteFunc(res.Ops, func(o op) bool { return o.Action != "update" })
 	s.scrubMoney(ctx, cfg, "review", ops)
-	s.apply(cfg, "review", "", root, tasks, commits, 0, ops, nil)
+	s.apply(cfg, "review", "", root, tasks, commits, 0, ops, nil, nil)
 	return nil
 }
 

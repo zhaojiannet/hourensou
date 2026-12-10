@@ -597,10 +597,24 @@ func (sn *snapshot) msgView(l *Lang, m store.Message) msgView {
 	default:
 		v.About = l.T("new_unsure")
 	}
+	if m.RepliedAt > 0 {
+		v.ReplyAt = sn.clock(time.Unix(m.RepliedAt, 0))
+	}
+	// 挂了任务的反馈办没办完看任务：回复「收到，下周做」不算办完。
+	// 反馈提出之前就完成的任务（比如挂到做完的事上报问题）说明不了这条办没办，按没挂任务看
+	t, linked := sn.byID[m.TaskID]
+	if linked && t.Status == store.Done && t.DoneAt < m.CreatedAt {
+		linked = false
+	}
 	switch {
+	case linked && t.Status == store.Done:
+		v.Kind, v.Status = "done", l.T("done")
+	case linked && t.Status == store.Cancelled:
+		v.Kind, v.Status = "sched", l.T("st_cancelled")
+	case m.RepliedAt > 0 && linked:
+		v.Kind, v.Status = "doing", l.T("st_replied")
 	case m.RepliedAt > 0:
 		v.Kind, v.Status = "done", l.T("st_replied")
-		v.ReplyAt = sn.clock(time.Unix(m.RepliedAt, 0))
 	case m.DeliveredAt > 0:
 		v.Kind, v.Status = "sched", l.T("st_delivered")
 	default:
@@ -672,6 +686,21 @@ func (s *Server) messagePage(sn *snapshot, l *Lang, f msgForm, list bool) (messa
 		p.Urgencies = append(p.Urgencies, urgOpt{Value: u, Label: label, Checked: u == f.Urgency})
 	}
 	if !list {
+		// 改反馈时也能挂到已完成的任务上：后台建的任务可能做完了才发现反馈没挂上
+		var g optGroup
+		for _, t := range sn.doneRecent() {
+			g.Opts = append(g.Opts, option{ID: t.ID, Title: t.Title})
+		}
+		// 已经挂着的任务完成得早、不在 doneRecent 里时也要列出，不然一保存就被改成别的
+		if id, ok := parseID(f.About); ok && !slices.ContainsFunc(g.Opts, func(o option) bool { return o.ID == id }) {
+			if t, found := sn.byID[id]; found && sn.shown(t) && t.Status == store.Done {
+				g.Opts = append(g.Opts, option{ID: t.ID, Title: t.Title})
+			}
+		}
+		if len(g.Opts) > 0 {
+			g.Name = l.T("done")
+			p.Groups = append(p.Groups, g)
+		}
 		return p, nil
 	}
 	msgs, err := s.st.Messages(50)
