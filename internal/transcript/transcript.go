@@ -128,6 +128,47 @@ func StartDir(path string) (string, error) {
 	return "", sc.Err()
 }
 
+// Output 是一次模型回复的时间和输出 token 数。
+type Output struct {
+	At     time.Time
+	Tokens int
+}
+
+// Outputs 读一个会话记录文件里每次模型回复的输出 token 数，子代理的记录（isSidechain 为真）也读。
+// 同一次回复按内容块拆成几行写，每行的 usage 相同，按 message.id 只算一次。
+func Outputs(path string) ([]Output, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []Output
+	seen := map[string]bool{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	for sc.Scan() {
+		b := sc.Bytes()
+		if !bytes.Contains(b, []byte(`"type":"assistant"`)) {
+			continue
+		}
+		var l struct {
+			Timestamp time.Time `json:"timestamp"`
+			Message   struct {
+				ID    string `json:"id"`
+				Usage struct {
+					OutputTokens int `json:"output_tokens"`
+				} `json:"usage"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(b, &l) != nil || l.Message.ID == "" || seen[l.Message.ID] {
+			continue
+		}
+		seen[l.Message.ID] = true
+		out = append(out, Output{At: l.Timestamp, Tokens: l.Message.Usage.OutputTokens})
+	}
+	return out, sc.Err()
+}
+
 // Read 从 offset 读到文件里最后一个完整的行，返回抽出的内容和读到的位置。
 // 最后一行可能还在写，没有换行符的部分留到下次。runs 是上一段留下的 git 命令，这一段里读到结果的会记上结束时间。
 func Read(path string, offset int64, runs ...Run) (Chunk, int64, error) {

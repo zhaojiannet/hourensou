@@ -65,6 +65,6 @@ func (sn *snapshot) load(l *Lang, id int64) (int, string) {
 
 var loadClasses = [...]string{"",
 	"text-load-1 dark:text-load-dark-1", "text-load-2 dark:text-load-dark-2", "text-load-3 dark:text-load-dark-3",
-	"text-load-4 dark:text-load-dark-4", "text-load-5 dark:text-load-dark-5"}
+	"text-load-4 dark:text-load-dark-4", "text-load-5 dark:text-load-dark-5", "text-load-6 dark:text-load-dark-6"}
 
 func loadClass(n int) string { return loadClasses[n] }

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"path/filepath"
 	"slices"
@@ -24,7 +26,7 @@ const (
 	rateModel = "opus"
 )
 
-// rater 给完成的任务定 1–5 级工作量。光看进展条数、提交、时长这些数字定不准：
+// rater 给完成的任务定 1–6 级工作量。光看进展条数、提交、时长这些数字定不准：
 // 数字差不多的两件事，从零做的新功能和整理数据感觉上差一级，所以把数字和进展内容一起交给模型定。
 type rater struct {
 	e   *env
@@ -78,7 +80,7 @@ func (r *rater) tick(ctx context.Context) error {
 	return nil
 }
 
-// rateFacts 是交给模型的一个任务。会话时长和提问次数按进展时间分到任务上，Shared 是同一会话里还关联着几件别的事。
+// rateFacts 是交给模型的一个任务。会话时长、提问次数和子代理用量按进展时间分到任务上，Shared 是同一会话里还关联着几件别的事。
 type rateFacts struct {
 	ID      int      `json:"id"`
 	Title   string   `json:"title"`
@@ -88,6 +90,8 @@ type rateFacts struct {
 	Lines   int      `json:"lines"`
 	Minutes int      `json:"session_minutes"`
 	Prompts int      `json:"prompts"`
+	Agents  int      `json:"subagents"`
+	Tokens  int      `json:"subagent_output_tokens"`
 	Days    int      `json:"days"`
 	Shared  int      `json:"shared_with_tasks"`
 }
@@ -160,7 +164,7 @@ func (r *rater) facts(t store.Task, w store.Workload, cache map[string]*sessionW
 	if err != nil {
 		return f, err
 	}
-	var mins, prompts float64
+	var mins, prompts, agents, tokens float64
 	for _, id := range sessions {
 		sw, ok := cache[id]
 		if !ok {
@@ -171,24 +175,30 @@ func (r *rater) facts(t store.Task, w store.Workload, cache map[string]*sessionW
 		}
 		mins += sw.minutes[t.ID]
 		prompts += sw.prompts[t.ID]
+		agents += sw.agents[t.ID]
+		tokens += sw.tokens[t.ID]
 		f.Shared = max(f.Shared, sw.tasks-1)
 	}
 	f.Minutes, f.Prompts = int(mins+0.5), int(prompts+0.5)
+	f.Agents, f.Tokens = int(agents+0.5), int(tokens+0.5)
 	return f, nil
 }
 
-// sessionWork 是一个会话的时长、提问按任务分开后的结果。
+// sessionWork 是一个会话的时长、提问、子代理个数和子代理输出 token 按任务分开后的结果。
 type sessionWork struct {
 	tasks   int
 	minutes map[int64]float64
 	prompts map[int64]float64
+	agents  map[int64]float64
+	tokens  map[int64]float64
 }
 
 // sessionWork 读会话记录，把每段时长、每次提问分给紧接着写进展的任务：进展是边做边记的，
 // 一段活干完才写那条进展。同一时刻写进展的几个任务平分；最后一条进展之后的算给最后那批。
-// 会话里还没有任何进展时，平分给会话关联的所有任务。
+// 会话里还没有任何进展时，平分给会话关联的所有任务。子代理按它开始的时间、每次回复的 token 按回复的时间，同样分。
+// 子代理的记录在 <会话号>/subagents/ 下面，主会话记录里看不到它们做了多少。
 func (r *rater) sessionWork(id string) (*sessionWork, error) {
-	sw := &sessionWork{minutes: map[int64]float64{}, prompts: map[int64]float64{}}
+	sw := &sessionWork{minutes: map[int64]float64{}, prompts: map[int64]float64{}, agents: map[int64]float64{}, tokens: map[int64]float64{}}
 	logs, err := r.e.st.SessionLogs(id)
 	if err != nil {
 		return nil, err
@@ -251,16 +261,49 @@ func (r *rater) sessionWork(id string) (*sessionWork, error) {
 			add(sw.minutes, it.At, gap.Minutes())
 		}
 	}
+	// Workflow 派出的子代理记录在 subagents/workflows/<wf_id>/ 下，同一目录的 journal.jsonl 不是子代理的，只认 agent-*.jsonl。
+	// 读不了的目录和记录只记日志、跳过：报错会让这一批任务每分钟重试，一直定不了级别
+	var subs []string
+	filepath.WalkDir(filepath.Join(filepath.Dir(paths[0]), id, "subagents"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				log.Printf("rate: %s: %v", p, err)
+			}
+			if d == nil || d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if ok, _ := filepath.Match("agent-*.jsonl", d.Name()); ok && !d.IsDir() {
+			subs = append(subs, p)
+		}
+		return nil
+	})
+	for _, p := range subs {
+		outs, err := transcript.Outputs(p)
+		if err != nil {
+			log.Printf("rate: %s: %v", p, err)
+			continue
+		}
+		if len(outs) == 0 {
+			continue
+		}
+		add(sw.agents, outs[0].At, 1)
+		for _, o := range outs {
+			add(sw.tokens, o.At, float64(o.Tokens))
+		}
+	}
 	return sw, nil
 }
 
 // rateSystem 里的参照是虚构的，只用来给模型定尺度；改参照时级别要跟前面各级的说明一致。
-const rateSystem = `你给一个人做完的工作任务定工作量，1 到 5 级，按这个人自己干下来的感受定，不按代码量。
+const rateSystem = `你给一个人做完的工作任务定工作量，1 到 6 级，按这个人自己干下来的感受定，不按代码量。
 - 1：很小。改几处文字或资料、查一个小问题、整理一批数据，通常 1 小时以内。
 - 2：一般，最常见。给现有功能加个选项、修一个要几处配合的问题、重排一块界面，几十分钟到大半天。
 - 3：稍多。新做一个中等的功能，或调整数据结构并理清相关业务规则，通常一整天或跨两天。
 - 4：较大，少见。从零做一个新系统，或牵动很多模块的改造，通常连着几天。
 - 5：很大，很少。连续很多天的大项目。
+- 6：超量，极少。花的时间和用量远超前面各级：比如一件事里派出几十个子代理反复调研、出方案，子代理输出几百万 token。
 
 参照：
 - 改几处页面文案，10 分钟，没有提交 → 1
@@ -272,13 +315,16 @@ const rateSystem = `你给一个人做完的工作任务定工作量，1 到 5 �
 - 评论支持回复和表情、从通知直接跳到那条评论，5 次提交 1200 行，约 4.5 小时，提问 40 次，2 天 → 3
 - 新做读书打卡和月度统计，7 次提交 6000 行，约 7 小时，2 天 → 3
 - 从零做一个食谱分享网站，4 次提交 9000 行，约 12 小时，3 天 → 4
+- 逐个排查一个大型系统所有业务环节的易用性问题并为每个环节写改进方案，子代理 30 个、输出 400 万 token，90 条进展，1 天 → 6
 
 输入是一组任务，字段：title 标题，project 项目，logs 进展（时间 内容），commits 提交次数，lines 改动行数，
-session_minutes 会话时长（分钟），prompts 提问次数，days 进展跨了几天，shared_with_tasks 同一会话里还关联着几件别的事。
+session_minutes 会话时长（分钟），prompts 提问次数，subagents 派出的子代理个数，subagent_output_tokens 子代理一共输出的 token 数，
+days 进展跨了几天，shared_with_tasks 同一会话里还关联着几件别的事。
 - 进展条数、改动行数只作参考：改动行数里可能有生成的文件，进展记得勤不代表活多。
-- 会话时长和提问次数是按进展时间分给任务的；shared_with_tasks 大于 0 时可能分得不准，少看它，多看进展内容。
+- 会话时长、提问次数和子代理用量是按进展时间分给任务的；shared_with_tasks 大于 0 时可能分得不准，少看它，多看进展内容。
+- 会话时长只算主会话，子代理是并行干活的，时长里看不出来；子代理用量大时按子代理用量定。
 - 调研、排查、沟通类的事没有提交也正常，按实际花的力气定。
-- 一批里的任务互相比着定。整体上 2 最多，1 和 3 差不多，4 少见，5 很少。
+- 一批里的任务互相比着定。整体上 2 最多，1 和 3 差不多，4 少见，5 很少，6 极少。
 每个任务都给出 level。`
 
-const rateSchema = `{"type":"object","required":["items"],"additionalProperties":false,"properties":{"items":{"type":"array","items":{"type":"object","required":["id","level"],"additionalProperties":false,"properties":{"id":{"type":"integer"},"level":{"type":"integer","minimum":1,"maximum":5}}}}}}`
+const rateSchema = `{"type":"object","required":["items"],"additionalProperties":false,"properties":{"items":{"type":"array","items":{"type":"object","required":["id","level"],"additionalProperties":false,"properties":{"id":{"type":"integer"},"level":{"type":"integer","minimum":1,"maximum":6}}}}}}`

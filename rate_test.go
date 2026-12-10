@@ -113,6 +113,64 @@ func TestSessionWorkGoesToNextLoggedTask(t *testing.T) {
 	}
 }
 
+// 子代理在 A 写进展（10:10）前开始，算 A；10:20 的回复在 B 写进展（10:30）前，token 算 B。
+// 同一次回复拆成两行写时 usage 相同，只算一次。
+func TestSessionWorkCountsSubagents(t *testing.T) {
+	e := testEnv(t)
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	at := func(min int) string { return base.Add(time.Duration(min) * time.Minute).UTC().Format(time.RFC3339) }
+	add := func(title string, min int) int64 {
+		e.st.Now = func() time.Time { return base.Add(time.Duration(min) * time.Minute) }
+		id, err := e.st.AddTask("/p", "s1", store.Patch{Title: ptrS(title), Log: title + "做完了"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a, b := add("A", 10), add("B", 30)
+
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "-p", "s1", "subagents")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	main := fmt.Sprintf(`{"type":"user","sessionId":"s1","cwd":"/p","timestamp":%q,"origin":{"kind":"human"},"message":{"content":"开始"}}`+"\n", at(0))
+	if err := os.WriteFile(filepath.Join(dir, "-p", "s1.jsonl"), []byte(main), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(min int, id string, tokens int) string {
+		return fmt.Sprintf(`{"type":"assistant","isSidechain":true,"timestamp":%q,"message":{"id":%q,"usage":{"output_tokens":%d},"content":[]}}`+"\n", at(min), id, tokens)
+	}
+	agent := reply(5, "m1", 100) + reply(5, "m1", 100) + reply(20, "m2", 300)
+	if err := os.WriteFile(filepath.Join(sub, "agent-x.jsonl"), []byte(agent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Workflow 派出的子代理在 workflows/<wf_id>/ 下；同目录的 journal.jsonl 不是子代理
+	wf := filepath.Join(sub, "workflows", "wf_1")
+	if err := os.MkdirAll(wf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wf, "agent-y.jsonl"), []byte(reply(25, "m3", 50)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wf, "journal.jsonl"), []byte(reply(26, "m4", 999)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 读不了的记录跳过，不能让整个会话算不出来
+	if err := os.Symlink(filepath.Join(dir, "missing.jsonl"), filepath.Join(sub, "agent-broken.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	sw, err := (&rater{e: e, dir: dir}).sessionWork("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sw.agents[a] != 1 || sw.agents[b] != 1 || sw.tokens[a] != 100 || sw.tokens[b] != 350 {
+		t.Fatalf("agents=%v tokens=%v", sw.agents, sw.tokens)
+	}
+}
+
 func TestRateSkipsHiddenProjects(t *testing.T) {
 	e := testEnv(t)
 	if err := (config.Config{Port: config.DefaultPort, Exclude: []string{"/hidden"}}).Save(e.dataDir); err != nil {

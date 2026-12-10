@@ -7,18 +7,21 @@
   /* 品牌色取自 Simple Icons 16.39.0：GitHub #181717、Cloudflare #F38020 */
   --color-github: oklch(20.6% 0.002 17.3);
   --color-cloudflare: oklch(71.6% 0.171 53.4);
-  /* 工作量 1–5 级：色相沿 teal-400 → amber-400 → orange-500 走，亮度、鲜艳程度比这几个原色低一档，放在灰色调的页面上不刺眼 */
-  --color-load-1: oklch(74% 0.13 181.9);
-  --color-load-2: oklch(73% 0.14 133);
-  --color-load-3: oklch(72% 0.15 84);
-  --color-load-4: oklch(71% 0.15 66);
-  --color-load-5: oklch(70% 0.16 47.6);
-  /* 深色背景上越重越亮 */
-  --color-load-dark-1: oklch(72% 0.11 181.9);
-  --color-load-dark-2: oklch(74% 0.12 133);
-  --color-load-dark-3: oklch(76% 0.12 84);
-  --color-load-dark-4: oklch(76% 0.13 66);
-  --color-load-dark-5: oklch(76% 0.14 47.6);
+  /* 工作量 1–6 级：色相从青绿走到红，相邻两级的 OKLab 色差不小于 0.07，绿色弱（Machado 2009 模拟）下不小于 0.055；
+     浅色背景上 4–6 级一级比一级深，和白底的对比度都不低于 WCAG 对图标要求的 3:1 */
+  --color-load-1: oklch(64% 0.11 200);
+  --color-load-2: oklch(62% 0.14 150);
+  --color-load-3: oklch(67% 0.14 90);
+  --color-load-4: oklch(61% 0.16 62);
+  --color-load-5: oklch(55% 0.17 40);
+  --color-load-6: oklch(50% 0.19 25);
+  /* 深色背景上黄色本身最亮，靠色相拉开；相邻两级色差不小于 0.067 */
+  --color-load-dark-1: oklch(64% 0.10 205);
+  --color-load-dark-2: oklch(71% 0.14 150);
+  --color-load-dark-3: oklch(81% 0.15 95);
+  --color-load-dark-4: oklch(76% 0.15 62);
+  --color-load-dark-5: oklch(71% 0.17 42);
+  --color-load-dark-6: oklch(68% 0.20 26);
 }
 
 @layer base {

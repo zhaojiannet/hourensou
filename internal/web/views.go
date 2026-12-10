@@ -133,7 +133,7 @@ type card struct {
 	DueFull   string
 	Finished  string
 	Unreplied int
-	// Load 是模型给完成的任务定的 1–5 级工作量，0 表示还没定，不显示
+	// Load 是模型给完成的任务定的 1–6 级工作量，0 表示还没定，不显示
 	Load      int
 	LoadTitle string
 }

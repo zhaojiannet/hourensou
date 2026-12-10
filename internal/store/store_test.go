@@ -928,3 +928,19 @@ func TestWorkloads(t *testing.T) {
 		t.Fatalf("合并后行数跟着过去: %+v", w[b])
 	}
 }
+
+func TestSetLoadAcceptsOneToSix(t *testing.T) {
+	s := open(t)
+	id, err := s.AddTask("/p", "s1", Patch{Title: ptr("A")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLoad(id, 6, 1); err != nil {
+		t.Fatalf("6 级是最高级，应能存: %v", err)
+	}
+	for _, l := range []int{0, 7} {
+		if err := s.SetLoad(id, l, 1); err == nil {
+			t.Fatalf("%d 级超出 1–6，应拒绝", l)
+		}
+	}
+}

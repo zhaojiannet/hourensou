@@ -700,7 +700,7 @@ func TestBoardShowsWorkload(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, board := f.do(t, "GET", "/zh/", nil, "pw")
-	if !strings.Contains(board, `title="工作量 2/5：0 条进展"`) {
+	if !strings.Contains(board, `title="工作量 2/6：0 条进展"`) {
 		t.Fatalf("定过级的任务显示工作量:\n%s", board)
 	}
 	if n := strings.Count(board, `role="img" aria-label="工作量`); n != 1 {
