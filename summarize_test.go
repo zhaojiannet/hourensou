@@ -147,7 +147,8 @@ func TestSummarizeKeepsSessionProjectOutsideGit(t *testing.T) {
 	}
 }
 
-func TestSummarizeLinksOnlyListedFeedbackToTask(t *testing.T) {
+// 反馈原文是看页面的人写的，只进单独挂反馈的那次调用，那次的结果只能把列出的反馈挂到这段对话登记的任务上
+func TestSummarizeLinksFeedbackInSeparateCall(t *testing.T) {
 	e := testEnv(t)
 	root := paths.Clean(t.TempDir())
 	now := e.st.Now()
@@ -158,30 +159,67 @@ func TestSummarizeLinksOnlyListedFeedbackToTask(t *testing.T) {
 	unsure, _ := e.st.AddMessage(store.Message{Body: "不确定项目的需求"})
 	other, _ := e.st.AddMessage(store.Message{Body: "别的项目的需求", Project: "/w/other"})
 	long, _ := e.st.AddMessage(store.Message{Body: strings.Repeat("长", feedbackClip+100), Project: root})
-	s, prompts := testSummarizer(t, e, func(string) (string, error) {
-		return fmt.Sprintf(`{"ops":[{"action":"add","title":"导出按月分文件","status":"doing","log":"开始做","feedback":[%d,%d,%d]}]}`, mine, other, old), nil
+	elsewhere, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("别的会话的任务")})
+	var task int64
+	s, prompts := testSummarizer(t, e, func(p string) (string, error) {
+		if !strings.Contains(p, "这段对话登记的任务") {
+			return `{"ops":[{"action":"add","title":"导出按月分文件","status":"doing","log":"开始做"}]}`, nil
+		}
+		tasks, _ := e.st.Tasks(root)
+		for _, tk := range tasks {
+			if tk.Title == "导出按月分文件" {
+				task = tk.ID
+			}
+		}
+		return fmt.Sprintf(`{"links":[{"feedback":%d,"task":%d},{"feedback":%d,"task":%d},{"feedback":%d,"task":%d},{"feedback":%d,"task":%d}]}`,
+			mine, task, other, task, old, task, unsure, elsewhere), nil
 	})
 	writeTranscript(t, s, "s1", root, now.Add(-10*time.Minute), "按反馈把导出改成按月分文件")
 	s.tick(context.Background())
 
-	p := (*prompts)[0]
-	if !strings.Contains(p, fmt.Sprintf(`"id": %d`, mine)) || !strings.Contains(p, `"body": "希望导出能 按月分文件"`) || !strings.Contains(p, fmt.Sprintf(`"id": %d`, unsure)) {
-		t.Fatalf("这个项目和没选项目的反馈都要列给模型:\n%s", p)
+	if len(*prompts) != 2 {
+		t.Fatalf("应调用两次模型，实际 %d 次", len(*prompts))
 	}
-	if strings.Contains(p, "别的项目的需求") || strings.Contains(p, "很久以前的需求") || strings.Contains(p, strings.Repeat("长", feedbackClip+1)) {
-		t.Fatalf("别的项目和太早的反馈不该列:\n%s", p)
+	if strings.Contains((*prompts)[0], "希望导出能") || strings.Contains((*prompts)[0], "不确定项目的需求") {
+		t.Fatalf("整理任务的那次不该看到反馈原文:\n%s", (*prompts)[0])
 	}
-	tasks, _ := e.st.Tasks(root)
-	if len(tasks) != 1 {
-		t.Fatalf("tasks = %+v", tasks)
+	p := (*prompts)[1]
+	if !strings.Contains(p, `"body": "希望导出能 按月分文件"`) || !strings.Contains(p, fmt.Sprintf(`"id": %d`, unsure)) || !strings.Contains(p, "导出按月分文件") {
+		t.Fatalf("这个项目和没选项目的反馈、这段对话登记的任务都要列给模型:\n%s", p)
 	}
-	if m, _ := e.st.Message(mine); m.TaskID != tasks[0].ID || m.Project != root {
+	if strings.Contains(p, "别的项目的需求") || strings.Contains(p, "很久以前的需求") || strings.Contains(p, strings.Repeat("长", feedbackClip+1)) || strings.Contains(p, "别的会话的任务") {
+		t.Fatalf("别的项目、太早的反馈和这段对话没登记的任务不该列，长反馈要截短:\n%s", p)
+	}
+	if m, _ := e.st.Message(mine); m.TaskID != task || m.Project != root {
 		t.Fatalf("列给模型的反馈应挂到新任务上: %+v", m)
 	}
 	for _, id := range []int64{other, old, unsure, long} {
 		if m, _ := e.st.Message(id); m.TaskID != 0 {
-			t.Fatalf("没列给模型或模型没选的反馈不能挂: %+v", m)
+			t.Fatalf("没列给模型的反馈、这段对话没登记的任务都不能挂: %+v", m)
 		}
+	}
+}
+
+func TestSummarizeKeepsTasksWhenLinkingFeedbackFails(t *testing.T) {
+	e := testEnv(t)
+	root := paths.Clean(t.TempDir())
+	e.st.AddMessage(store.Message{Body: "希望导出按月分文件", Project: root})
+	s, prompts := testSummarizer(t, e, func(p string) (string, error) {
+		if strings.Contains(p, "这段对话登记的任务") {
+			return "", errors.New("timeout")
+		}
+		return `{"ops":[{"action":"add","title":"导出按月分文件","status":"doing","log":"开始做"}]}`, nil
+	})
+	path := writeTranscript(t, s, "s1", root, e.st.Now().Add(-10*time.Minute), "把导出改成按月分文件")
+	s.tick(context.Background())
+	s.tick(context.Background())
+
+	if len(*prompts) != 2 {
+		t.Fatalf("挂反馈失败不该让整段对话重新整理，实际调用 %d 次", len(*prompts))
+	}
+	off, _, _ := e.st.TranscriptOffset(path)
+	if fi, _ := os.Stat(path); off != fi.Size() {
+		t.Fatalf("任务已经写进去，位置应前进，offset = %d", off)
 	}
 }
 

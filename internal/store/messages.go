@@ -94,9 +94,11 @@ func (s *Store) Unlinked(project string, since int64, limit int) ([]Message, err
 		project, since, limit)
 }
 
-// LinkMessage 把还没挂任务的反馈挂到 taskID 上，项目跟着改成任务的项目。已经挂了任务的不改，以人手挂的为准。
-func (s *Store) LinkMessage(id, taskID int64, project string) error {
-	_, err := s.db.Exec(`UPDATE messages SET task_id = ?, project = ? WHERE id = ? AND task_id IS NULL`, taskID, project, id)
+// LinkMessage 把还没挂任务的反馈 m 挂到 taskID 上，项目跟着改成任务的项目。已经挂了任务的不改，以人手挂的为准；
+// 项目或内容跟 m 不一样了也不改：m 是调模型之前读的，这期间提的人改过，就是按旧内容判断的
+func (s *Store) LinkMessage(m Message, taskID int64, project string) error {
+	_, err := s.db.Exec(`UPDATE messages SET task_id = ?, project = ? WHERE id = ? AND task_id IS NULL AND project = ? AND body = ?`,
+		taskID, project, m.ID, m.Project, m.Body)
 	return err
 }
 

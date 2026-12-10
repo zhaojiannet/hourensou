@@ -601,23 +601,37 @@ func TestProcsAndReplies(t *testing.T) {
 	}
 }
 
-func TestLinkMessageKeepsExistingLink(t *testing.T) {
+func TestLinkMessageOnlyWhenUnchanged(t *testing.T) {
 	s := open(t)
 	a, _ := s.AddTask("/p", "", Patch{Title: ptr("a")})
 	b, _ := s.AddTask("/p", "", Patch{Title: ptr("b")})
-	free, _ := s.AddMessage(Message{Body: "新需求"})
-	manual, _ := s.AddMessage(Message{Body: "人手挂好的", TaskID: a, Project: "/p"})
-	if err := s.LinkMessage(free, b, "/p"); err != nil {
+	add := func(m Message) Message {
+		id, _ := s.AddMessage(m)
+		got, _ := s.Message(id)
+		return got
+	}
+	free := add(Message{Body: "新需求"})
+	manual := add(Message{Body: "人手挂好的", TaskID: a, Project: "/p"})
+	edited := add(Message{Body: "原来的内容"})
+	// 调模型期间提的人改了项目和内容
+	changed := edited
+	changed.Body, changed.Project = "改过的内容", "/q"
+	if err := s.UpdateMessage(changed, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.LinkMessage(manual, b, "/p"); err != nil {
-		t.Fatal(err)
+	for _, m := range []Message{free, manual, edited} {
+		if err := s.LinkMessage(m, b, "/p"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if m, _ := s.Message(free); m.TaskID != b || m.Project != "/p" {
+	if m, _ := s.Message(free.ID); m.TaskID != b || m.Project != "/p" {
 		t.Fatalf("没挂任务的应挂上并改项目: %+v", m)
 	}
-	if m, _ := s.Message(manual); m.TaskID != a {
+	if m, _ := s.Message(manual.ID); m.TaskID != a {
 		t.Fatalf("已经挂了任务的不该被自动关联改掉: %+v", m)
+	}
+	if m, _ := s.Message(edited.ID); m.TaskID != 0 || m.Project != "/q" {
+		t.Fatalf("读出来以后又改过的反馈不该按旧内容挂: %+v", m)
 	}
 }
 
