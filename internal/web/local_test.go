@@ -231,8 +231,15 @@ func TestEditTask(t *testing.T) {
 	if len(cs) != 1 || cs[0].Note != "其实在等客户" || !strings.Contains(cs[0].After, "·commit") || !strings.Contains(cs[0].After, "受阻：等客户确认格式") {
 		t.Fatalf("纠正记录: %+v", cs)
 	}
-	if resp := f.post(t, "/zh/settings/correction/"+itoa(cs[0].ID)+"/delete", url.Values{}, f.srv.URL); resp.StatusCode != 303 {
+	if _, body := f.do(t, "GET", "/zh/settings", nil, "pw"); !strings.Contains(body, `<details class="group/corr`) || strings.Contains(body, `group/corr `+cls("panel")+`" open`) {
+		t.Error("纠正记录平时收起")
+	}
+	resp := f.post(t, "/zh/settings/correction/"+itoa(cs[0].ID)+"/delete", url.Values{}, f.srv.URL)
+	if resp.StatusCode != 303 {
 		t.Errorf("删除纠正: %d", resp.StatusCode)
+	}
+	if _, body := f.do(t, "GET", resp.Header.Get("Location"), nil, "pw"); !strings.Contains(body, `group/corr `+cls("panel")+`" open`) {
+		t.Error("刚删完一条时纠正记录保持展开，方便接着删")
 	}
 	if cs, _ := f.st.Corrections(10); len(cs) != 0 {
 		t.Errorf("纠正没删掉: %+v", cs)

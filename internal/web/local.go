@@ -223,6 +223,8 @@ type settingsPage struct {
 	DoneDays           int
 	// Untranslated 小于 0 表示数不出来
 	Untranslated int
+	// CorrOpen 为真时纠正记录展开：刚删了一条，可能还要接着删
+	CorrOpen     bool
 	ImagesOn     bool
 	ImageCount   int
 	ImageMB      string
@@ -239,6 +241,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request, l *Lang) {
 	if k := q.Get("ok"); k != "" {
 		p.Notice = l.T("set_ok_" + k)
 	}
+	p.CorrOpen = q.Get("ok") == "correction"
 	if err := s.settingsProjects(&p, cfg); err != nil {
 		s.fail(w, err)
 		return
