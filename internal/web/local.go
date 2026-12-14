@@ -223,6 +223,10 @@ type settingsPage struct {
 	DoneDays           int
 	// Untranslated 小于 0 表示数不出来
 	Untranslated int
+	ImagesOn     bool
+	ImageCount   int
+	ImageMB      string
+	KeepDays     int
 }
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request, l *Lang) {
@@ -268,6 +272,12 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request, l *Lang) {
 		s.fail(w, err)
 		return
 	}
+	n, size, err := s.imageUsage()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	p.ImagesOn, p.ImageCount, p.ImageMB, p.KeepDays = !cfg.NoImages, n, strconv.FormatFloat(float64(size)/(1<<20), 'f', 1, 64), int(KeepDoneImages/(24*time.Hour))
 	p.Port, p.PasswordSet, p.Password = cfg.Port, s.Ops.PasswordSet, !cfg.NoPassword
 	s.render(w, r, l, http.StatusOK, "settings", l.T("settings"), "settings", p)
 }
@@ -512,6 +522,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request, l *Lang) 
 		cfg.Deleted = append(cfg.Deleted, root)
 	}
 	delete(cfg.Names, root)
+	s.sweepImages()
 	s.saveBack(w, r, l, cfg, "projects", "project_deleted")
 }
 
@@ -582,6 +593,24 @@ func (s *Server) deleteCorrection(w http.ResponseWriter, r *http.Request, l *Lan
 		return
 	}
 	s.back(w, r, l, "summarize", "correction", "")
+}
+
+func (s *Server) saveImages(w http.ResponseWriter, r *http.Request, l *Lang) {
+	cfg, ok := s.config(w)
+	if !ok {
+		return
+	}
+	cfg.NoImages = r.PostForm.Get("on") != "on"
+	s.saveBack(w, r, l, cfg, "images", "images_on")
+}
+
+// clearImages 马上清理所有已完成任务的反馈图片，不等 KeepDoneImages
+func (s *Server) clearImages(w http.ResponseWriter, r *http.Request, l *Lang) {
+	if _, err := s.ClearImages(s.now()); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.back(w, r, l, "images", "images", "")
 }
 
 type opt struct {

@@ -219,6 +219,16 @@ CREATE TABLE task_loads (
 ALTER TABLE task_commits ADD COLUMN root TEXT NOT NULL DEFAULT '';
 `, `
 ALTER TABLE tasks ADD COLUMN follows INTEGER REFERENCES tasks(id);
+`, `
+-- DeleteProject 也直接删 messages，图片记录靠级联跟着删；磁盘上的文件由 web 包的 sweepImages 按这张表清
+CREATE TABLE message_images (
+  id INTEGER PRIMARY KEY,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  file TEXT NOT NULL,
+  cleared_at INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (message_id, file)
+);
+CREATE INDEX message_images_file ON message_images(file);
 `}
 
 func (s *Store) migrate() error {

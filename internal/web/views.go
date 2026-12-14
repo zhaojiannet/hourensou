@@ -594,12 +594,17 @@ type msgView struct {
 	Body    string
 	Reply   string
 	ReplyAt string
+	Images  []string
+	// Cleared 是已经清理掉的图片张数
+	Cleared int
 	// At 是新增或收到回复的时间，比这个浏览器上次打开反馈页时新的在列表上亮红点
 	At int64
 }
 
 func (sn *snapshot) msgView(l *Lang, m store.Message) msgView {
 	v := msgView{ID: m.ID, Unsent: m.DeliveredAt == 0, Body: sn.text(m.Body), Reply: sn.text(m.Reply), At: max(m.CreatedAt, m.RepliedAt)}
+	v.Images = liveImages(m.Images)
+	v.Cleared = len(m.Images) - len(v.Images)
 	switch {
 	case m.TaskID != 0:
 		t, ok := sn.byID[m.TaskID]
@@ -664,6 +669,13 @@ type msgForm struct {
 	Body    string
 	Due     string
 	Urgency string
+	// Drop 是改反馈时勾了删除的图片
+	Drop []string
+}
+
+type editImg struct {
+	File string
+	Drop bool
 }
 
 type urgOpt struct {
@@ -683,11 +695,18 @@ type messagePage struct {
 	Msgs      []msgView
 	MinBody   int
 	MaxBody   int
+	// Images 是改反馈时已经贴着的图片；NoImages 为真时表单不显示图片
+	Images        []editImg
+	NoImages      bool
+	MaxImages     int
+	MaxImageMB    int
+	MaxImageBytes int
 }
 
 // messagePage 生成反馈页的数据；list 为假时不列之前的反馈（改反馈时用不上）
 func (s *Server) messagePage(sn *snapshot, l *Lang, f msgForm, list bool) (messagePage, error) {
-	p := messagePage{Form: f, MinBody: minBody, MaxBody: maxBody}
+	p := messagePage{Form: f, MinBody: minBody, MaxBody: maxBody, NoImages: sn.cfg.NoImages, MaxImages: maxImages,
+		MaxImageMB: maxImageBytes >> 20, MaxImageBytes: maxImageBytes}
 	open := sn.openTasks()
 	p.Groups = groupByProject(open, sn)
 	slices.SortFunc(p.Groups, func(a, b optGroup) int { return cmp.Compare(a.Name, b.Name) })

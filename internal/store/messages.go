@@ -20,6 +20,14 @@ type Message struct {
 	DeliveredAt      int64
 	Reply            string
 	RepliedAt        int64
+	Images           []Image
+}
+
+// Image 是反馈附带的一张图。File 是图片目录下的文件名，按内容取哈希，几条反馈贴了同一张图时共用一个文件。
+// ClearedAt 不为 0 表示文件已经清理掉，只留记录，页面上显示几张图已清理。
+type Image struct {
+	File      string
+	ClearedAt int64
 }
 
 var Urgencies = []string{"normal", "soon", "now"}
@@ -39,12 +47,35 @@ func (s *Store) AddMessage(m Message) (int64, error) {
 	if err := m.check(); err != nil {
 		return 0, err
 	}
-	res, err := s.db.Exec(`INSERT INTO messages (task_id, project, body, want_by, urgency, created_at) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?)`,
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO messages (task_id, project, body, want_by, urgency, created_at) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?)`,
 		m.TaskID, m.Project, strings.TrimSpace(m.Body), m.WantBy, m.Urgency, s.now())
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := putImages(tx, id, m.Images); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// putImages 给反馈加上图片，同一条里重复的只留一张；以前清理过的同一张图重新贴上来时恢复成在用
+func putImages(tx *sql.Tx, id int64, imgs []Image) error {
+	for _, img := range imgs {
+		if _, err := tx.Exec(`INSERT INTO message_images (message_id, file) VALUES (?, ?)
+ON CONFLICT (message_id, file) DO UPDATE SET cleared_at = 0`, id, img.File); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Message(id int64) (Message, error) {
@@ -52,7 +83,39 @@ func (s *Store) Message(id int64) (Message, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, fmt.Errorf("message #%d: %w", id, ErrNotFound)
 	}
-	return m, err
+	if err != nil {
+		return m, err
+	}
+	one := []Message{m}
+	err = s.attachImages(one)
+	return one[0], err
+}
+
+// attachImages 一次查出这些反馈的图片，按贴上的先后排
+func (s *Store) attachImages(msgs []Message) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	at := map[int64]int{}
+	args := make([]any, len(msgs))
+	for i, m := range msgs {
+		at[m.ID], args[i] = i, m.ID
+	}
+	rows, err := s.db.Query(`SELECT message_id, file, cleared_at FROM message_images WHERE message_id IN (?`+
+		strings.Repeat(", ?", len(msgs)-1)+`) ORDER BY id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var img Image
+		if err := rows.Scan(&id, &img.File, &img.ClearedAt); err != nil {
+			return err
+		}
+		msgs[at[id]].Images = append(msgs[at[id]].Images, img)
+	}
+	return rows.Err()
 }
 
 // Messages 返回最近的留言，新的在前。
@@ -123,7 +186,11 @@ func (s *Store) messages(q string, args ...any) ([]Message, error) {
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, s.attachImages(out)
 }
 
 // Ack 记下某个会话已经读到这条留言。已经确认过的不再改。
@@ -178,20 +245,54 @@ var ErrNotified = errors.New("message already sent to a session")
 // 还没有会话确认收到
 const msgUnsent = ` AND delivered_at = 0`
 
-// UpdateMessage 改留言的对象、内容、期限、紧急程度。unsentOnly 为真时只改还没有会话收到的，判断和修改在同一条语句里，不会跟会话确认抢。
+// UpdateMessage 改留言的对象、内容、期限、紧急程度和图片：m.Images 是改完后还在的图。已清理的记录留着，只有 m.Images 里又出现同一张图时，putImages 才把它恢复成在用。
+// unsentOnly 为真时只改还没有会话收到的，判断和修改在同一条语句里，不会跟会话确认抢。
 func (s *Store) UpdateMessage(m Message, unsentOnly bool) error {
 	if err := m.check(); err != nil {
 		return err
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	q := `UPDATE messages SET task_id = NULLIF(?, 0), project = ?, body = ?, want_by = ?, urgency = ? WHERE id = ?`
 	if unsentOnly {
 		q += msgUnsent
 	}
-	res, err := s.db.Exec(q, m.TaskID, m.Project, strings.TrimSpace(m.Body), m.WantBy, m.Urgency, m.ID)
+	res, err := tx.Exec(q, m.TaskID, m.Project, strings.TrimSpace(m.Body), m.WantBy, m.Urgency, m.ID)
 	if err != nil {
 		return err
 	}
-	return s.msgChanged(res, m.ID)
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		tx.Rollback()
+		return s.msgChanged(res, m.ID)
+	}
+	if _, err := tx.Exec(`DELETE FROM message_images WHERE message_id = ? AND cleared_at = 0`, m.ID); err != nil {
+		return err
+	}
+	if err := putImages(tx, m.ID, m.Images); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ClearDoneImages 把任务在 before 之前完成的反馈图片记成已清理，返回记了几张。
+// 任务完成早于反馈提出的不算：那是挂到做完的事上报的新问题，跟 msgView 判断办没办完一样。
+func (s *Store) ClearDoneImages(before int64) (int, error) {
+	res, err := s.db.Exec(`UPDATE message_images SET cleared_at = ? WHERE cleared_at = 0 AND message_id IN (
+SELECT m.id FROM messages m JOIN tasks t ON t.id = m.task_id WHERE t.status = ? AND t.done_at >= m.created_at AND t.done_at < ?)`,
+		s.now(), string(Done), before)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// ImageFiles 返回还有反馈在用的图片文件名
+func (s *Store) ImageFiles() ([]string, error) {
+	return column[string](s, `SELECT DISTINCT file FROM message_images WHERE cleared_at = 0 ORDER BY file`)
 }
 
 func (s *Store) DeleteMessage(id int64, unsentOnly bool) error {

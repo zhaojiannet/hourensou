@@ -60,6 +60,9 @@ type Config struct {
 	// 内容翻译默认关：要花本机 Claude 的额度，只用一种语言的人用不着
 	Translate      bool   `json:"translate,omitempty"`
 	TranslateModel string `json:"translate_model,omitempty"`
+
+	// 反馈附图默认开；关掉后表单不收新图，已有的图照常显示、照常清理
+	NoImages bool `json:"no_images,omitempty"`
 }
 
 func path(dir string) string { return filepath.Join(dir, "config.json") }

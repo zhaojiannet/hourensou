@@ -60,6 +60,9 @@ func ServePID(dataDir string) string { return filepath.Join(dataDir, "serve.pid"
 // ServeLog 是页面服务的日志，设置页的「最近的整理」也从这里读。
 func ServeLog(dataDir string) string { return filepath.Join(dataDir, "serve.log") }
 
+// Uploads 放反馈附带的图片，hourensou inbox 把这里的绝对路径给 Claude 读。
+func Uploads(dataDir string) string { return filepath.Join(dataDir, "uploads") }
+
 // DataDir 先看 CLAUDE_PLUGIN_DATA，没有就读 RememberDataDir 记下的位置。
 func DataDir() (string, error) {
 	if d := os.Getenv("CLAUDE_PLUGIN_DATA"); d != "" {

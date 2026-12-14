@@ -10,7 +10,7 @@
 {{- with .Notice}}
 <p class="mt-6 {{c "noteOk"}}" role="status">{{.}}</p>
 {{- end}}
-<form class="group/form mt-6 flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/message{{with .EditID}}/{{.}}/edit{{end}}">
+<form class="group/form mt-6 flex flex-col gap-5 {{c "panel"}} p-6" method="post" enctype="multipart/form-data" action="{{$l.Base}}/message{{with .EditID}}/{{.}}/edit{{end}}">
 {{- if .Errors}}
 <ul class="{{c "noteErr"}}" role="alert">{{range .Errors}}<li>{{.}}</li>{{end}}</ul>
 {{- end}}
@@ -26,6 +26,14 @@
 <label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "details"}}</span>
 <textarea class="{{c "field"}} min-h-32 py-2" id="body" name="body" required minlength="{{.MinBody}}" maxlength="{{.MaxBody}}" placeholder="{{$l.T "placeholder"}}">{{$f.Body}}</textarea>
 <span class="{{c "small"}} {{c "muted"}} tabular-nums data-bad:text-red-600 dark:data-bad:text-red-400" id="count" data-min="{{.MinBody}}" data-short="{{$l.T "count_short" "min" .MinBody}}" data-ok="{{$l.T "count_ok"}}">{{$l.T "count_short" "n" 0 "min" .MinBody}}</span></label>
+{{- if not .NoImages}}
+<div class="flex flex-col gap-1.5" data-images><span class="font-medium">{{$l.T "images"}} <span class="font-normal {{c "muted"}}">{{$l.T "optional"}}</span></span>
+{{- if .Images}}<ul class="flex flex-wrap gap-3">{{range .Images}}<li><label class="group/img flex cursor-pointer flex-col gap-1"><img class="size-20 rounded-md object-cover ring-1 ring-zinc-950/10 group-has-checked/img:opacity-30 dark:ring-white/10" src="/uploads/{{.File}}" alt=""><span class="flex items-center gap-1.5 {{c "small"}}"><input class="size-3.5" type="checkbox" name="drop" value="{{.File}}"{{if .Drop}} checked{{end}}>{{$l.T "img_remove"}}</span></label></li>{{end}}</ul>{{end}}
+<input class="{{c "small"}} {{c "muted"}} file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-zinc-950/5 file:px-3 file:py-1.5 file:font-medium file:text-zinc-950 hover:file:bg-zinc-950/10 dark:file:bg-white/10 dark:file:text-white dark:hover:file:bg-white/15" type="file" name="images" accept="image/png,image/jpeg,image/webp,image/gif" multiple data-max="{{.MaxImages}}" data-bytes="{{.MaxImageBytes}}">
+<ul class="flex flex-wrap gap-3 empty:hidden" data-previews data-remove="{{$l.T "img_remove"}}"></ul>
+<span class="{{c "small"}} {{c "muted"}} data-bad:text-red-600 dark:data-bad:text-red-400" data-images-hint data-too-many="{{$l.T "err_img_count" "max" .MaxImages}}" data-too-big="{{$l.T "err_img_size" "mb" .MaxImageMB}}" data-bad-type="{{$l.T "err_img_type"}}">{{$l.T "images_hint" "max" .MaxImages "mb" .MaxImageMB}}</span>
+</div>
+{{- end}}
 <div class="grid gap-5 sm:grid-cols-2">
 <label class="flex flex-col gap-1.5"><span class="font-medium">{{$l.T "want_by"}} <span class="font-normal {{c "muted"}}">{{$l.T "optional"}}</span></span><input class="{{c "field"}}" type="date" name="due" value="{{$f.Due}}"></label>
 <fieldset class="flex flex-col gap-1.5"><legend class="mb-1.5 font-medium">{{$l.T "urgency"}} <span class="font-normal {{c "muted"}}">{{$l.T "optional"}}</span></legend><div class="{{c "seg"}}">

@@ -979,3 +979,88 @@ func TestSetLoadAcceptsOneToSix(t *testing.T) {
 		}
 	}
 }
+
+func files(imgs []Image) []string {
+	var out []string
+	for _, img := range imgs {
+		out = append(out, img.File)
+	}
+	return out
+}
+
+func TestMessageImagesKeepOrderAndDropDuplicates(t *testing.T) {
+	s := open(t)
+	id, err := s.AddMessage(Message{Body: "截图里按钮错位", Images: []Image{{File: "b.png"}, {File: "a.png"}, {File: "b.png"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := s.Message(id)
+	if got := files(m.Images); !slices.Equal(got, []string{"b.png", "a.png"}) {
+		t.Fatalf("图片 = %v，应按贴上的先后、重复的只留一张", got)
+	}
+	m.Images = []Image{{File: "a.png"}, {File: "c.png"}}
+	if err := s.UpdateMessage(m, false); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = s.Message(id)
+	if got := files(m.Images); !slices.Equal(got, []string{"a.png", "c.png"}) {
+		t.Fatalf("改完后图片 = %v", got)
+	}
+	if ps, _ := s.Pending(); len(ps) != 1 || len(ps[0].Images) != 2 {
+		t.Fatalf("列表里的反馈也要带上图片: %+v", ps)
+	}
+	if err := s.DeleteMessage(id, false); err != nil {
+		t.Fatal(err)
+	}
+	if used, _ := s.ImageFiles(); len(used) != 0 {
+		t.Fatalf("删了反馈，图片记录应跟着删: %v", used)
+	}
+}
+
+func TestClearDoneImagesOnlyAfterTaskDoneLongEnough(t *testing.T) {
+	s := open(t)
+	now := time.Unix(1000, 0)
+	s.Now = func() time.Time { return now }
+	oldDone, _ := s.AddTask("/p", "s1", Patch{Title: ptr("早就做完")})
+	newDone, _ := s.AddTask("/p", "s1", Patch{Title: ptr("刚做完")})
+	doneFirst, _ := s.AddTask("/p", "s1", Patch{Title: ptr("先做完再收到反馈")})
+	doing, _ := s.AddTask("/p", "s1", Patch{Title: ptr("还在做")})
+	s.UpdateTask(doneFirst, "s1", Patch{Status: ptr(Done)})
+	now = time.Unix(2000, 0)
+	add := func(task int64, file string) int64 {
+		id, err := s.AddMessage(Message{TaskID: task, Project: "/p", Body: "看图", Images: []Image{{File: file}, {File: "shared.png"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a := add(oldDone, "old.png")
+	add(newDone, "new.png")
+	add(doneFirst, "first.png")
+	add(doing, "open.png")
+	now = time.Unix(3000, 0)
+	s.UpdateTask(oldDone, "s1", Patch{Status: ptr(Done)})
+	now = time.Unix(5000, 0)
+	s.UpdateTask(newDone, "s1", Patch{Status: ptr(Done)})
+
+	n, err := s.ClearDoneImages(4000)
+	if err != nil || n != 2 {
+		t.Fatalf("清理了 %d 张, %v；只该清 4000 之前完成的那条反馈的 2 张", n, err)
+	}
+	used, _ := s.ImageFiles()
+	if want := []string{"first.png", "new.png", "open.png", "shared.png"}; !slices.Equal(used, want) {
+		t.Fatalf("还在用的 = %v, want %v（别的反馈还在用 shared.png）", used, want)
+	}
+	m, _ := s.Message(a)
+	if len(m.Images) != 2 || m.Images[0].ClearedAt == 0 {
+		t.Fatalf("清理后记录要留着、标上清理时间: %+v", m.Images)
+	}
+	m.Images = []Image{{File: "added.png"}}
+	if err := s.UpdateMessage(m, false); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = s.Message(a)
+	if got := files(m.Images); !slices.Equal(got, []string{"old.png", "shared.png", "added.png"}) || m.Images[2].ClearedAt != 0 {
+		t.Fatalf("改反馈不动已清理的记录: %+v", m.Images)
+	}
+}

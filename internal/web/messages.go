@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/zhaojiannet/hourensou/internal/store"
@@ -36,23 +37,27 @@ func (s *Server) messageEdit(w http.ResponseWriter, r *http.Request, l *Lang) {
 	} else if m.Project != "" {
 		f.Project = sn.name(m.Project)
 	}
-	s.renderMsgEdit(w, r, l, sn, m.ID, f, nil, http.StatusOK)
+	s.renderMsgEdit(w, r, l, sn, m, f, nil, http.StatusOK)
 }
 
-func (s *Server) renderMsgEdit(w http.ResponseWriter, r *http.Request, l *Lang, sn *snapshot, id int64, f msgForm, errs []string, status int) {
+func (s *Server) renderMsgEdit(w http.ResponseWriter, r *http.Request, l *Lang, sn *snapshot, m store.Message, f msgForm, errs []string, status int) {
 	p, err := s.messagePage(sn, l, f, false)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	p.EditID, p.Errors = id, errs
+	p.EditID, p.Errors = m.ID, errs
+	for _, n := range liveImages(m.Images) {
+		p.Images = append(p.Images, editImg{n, slices.Contains(f.Drop, n)})
+	}
 	s.render(w, r, l, status, "message", l.T("msg_edit"), "message", p)
 }
 
 func (s *Server) messageUpdate(w http.ResponseWriter, r *http.Request, l *Lang) {
-	if !readPost(w, r) {
+	if !readForm(w, r, msgPostLimit) {
 		return
 	}
+	defer dropForm(r)
 	old, ok := s.editableMsg(w, r, l)
 	if !ok {
 		return
@@ -63,8 +68,24 @@ func (s *Server) messageUpdate(w http.ResponseWriter, r *http.Request, l *Lang) 
 	}
 	f := postedMsg(r)
 	m, errs := s.validate(sn, l, f)
+	kept := liveImages(old.Images)
+	var ups []upload
+	if !sn.cfg.NoImages {
+		kept = slices.DeleteFunc(kept, func(n string) bool { return slices.Contains(f.Drop, n) })
+		var imgErrs []string
+		ups, imgErrs = readImages(r, l, maxImages-len(kept), kept)
+		errs = append(errs, imgErrs...)
+	}
 	if len(errs) == 0 {
+		if err := s.writeImages(ups); err != nil {
+			s.fail(w, err)
+			return
+		}
 		m.ID = old.ID
+		for _, n := range kept {
+			m.Images = append(m.Images, store.Image{File: n})
+		}
+		m.Images = append(m.Images, uploadNames(ups)...)
 		err := s.st.UpdateMessage(m, !s.isLocal(r))
 		switch {
 		case errors.Is(err, store.ErrNotified):
@@ -74,11 +95,12 @@ func (s *Server) messageUpdate(w http.ResponseWriter, r *http.Request, l *Lang) 
 			s.fail(w, err)
 			return
 		default:
+			s.sweepImages()
 			http.Redirect(w, r, s.msgURL(l, "saved=1"), http.StatusSeeOther)
 			return
 		}
 	}
-	s.renderMsgEdit(w, r, l, sn, old.ID, f, errs, http.StatusUnprocessableEntity)
+	s.renderMsgEdit(w, r, l, sn, old, f, errs, http.StatusUnprocessableEntity)
 }
 
 func (s *Server) messageDelete(w http.ResponseWriter, r *http.Request, l *Lang) {
@@ -96,6 +118,7 @@ func (s *Server) messageDelete(w http.ResponseWriter, r *http.Request, l *Lang) 
 	case err != nil:
 		s.fail(w, err)
 	default:
+		s.sweepImages()
 		http.Redirect(w, r, s.msgURL(l, "deleted=1"), http.StatusSeeOther)
 	}
 }

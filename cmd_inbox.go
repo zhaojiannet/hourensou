@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/zhaojiannet/hourensou/internal/paths"
 	"github.com/zhaojiannet/hourensou/internal/store"
 )
 
@@ -93,6 +95,11 @@ func (e *env) inbox(w io.Writer, project string) error {
 		}
 		for _, line := range strings.Split(m.Body, "\n") {
 			fmt.Fprintf(w, "    %s\n", line)
+		}
+		for _, img := range m.Images {
+			if img.ClearedAt == 0 {
+				fmt.Fprintf(w, "    image: %s\n", filepath.Join(paths.Uploads(e.dataDir), img.File))
+			}
 		}
 	}
 	if n == 0 {

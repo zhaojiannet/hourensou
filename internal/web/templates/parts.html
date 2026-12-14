@@ -77,6 +77,8 @@
 <div class="pr-4 pb-4 pl-11 sm:pr-6 sm:pl-13">{{template "msgBody" dict "L" $l "M" .}}</div></details>{{end}}</li>{{end}}{{end}}
 
 {{define "msgBody"}}{{$l := .L}}{{with .M}}<p class="mt-2 whitespace-pre-line">{{.Body}}</p>
+{{- if .Images}}<div class="mt-3 flex flex-wrap gap-2">{{range .Images}}<a class="block rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" href="/uploads/{{.}}" target="_blank" rel="noopener"><img class="size-24 rounded-md object-cover ring-1 ring-zinc-950/10 dark:ring-white/10" src="/uploads/{{.}}" alt="{{$l.T "img_alt"}}" loading="lazy"></a>{{end}}</div>{{end}}
+{{- with .Cleared}}<p class="mt-2 {{c "small"}} {{c "muted"}}">{{$l.T "img_cleared" "n" .}}</p>{{end}}
 {{- if .Reply}}<div class="mt-3 {{c "replyBox"}}"><div class="{{c "muted"}} tabular-nums">{{$l.T "reply"}} · {{.ReplyAt}}</div><p class="mt-0.5 whitespace-pre-line">{{.Reply}}</p></div>{{end}}{{end}}{{end}}
 
 {{/* 页面和登录页共用的 <head> 和 <body> 开头 */}}

@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -86,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.root)
 	mux.HandleFunc("POST /login", s.login)
 	mux.HandleFunc("POST /api/summarize", s.summarizeNow)
+	mux.HandleFunc("GET /uploads/{name}", s.image)
 	for _, code := range langCodes {
 		l := s.langs[code]
 		base := l.Base()
@@ -110,6 +112,8 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST "+base+"/settings/summarize", s.withLang(l, s.local(s.saveSummarize)))
 		mux.HandleFunc("POST "+base+"/settings/review", s.withLang(l, s.local(s.reviewNow)))
 		mux.HandleFunc("POST "+base+"/settings/correction/{id}/delete", s.withLang(l, s.local(s.deleteCorrection)))
+		mux.HandleFunc("POST "+base+"/settings/images", s.withLang(l, s.local(s.saveImages)))
+		mux.HandleFunc("POST "+base+"/settings/images/clear", s.withLang(l, s.local(s.clearImages)))
 		mux.HandleFunc("GET "+base+"/task/{id}/edit", s.withLang(l, s.local(s.editGet)))
 		mux.HandleFunc("POST "+base+"/task/{id}/edit", s.withLang(l, s.local(s.editTask)))
 		mux.HandleFunc("POST "+base+"/task/{id}/delete", s.withLang(l, s.local(s.deleteTask)))
@@ -431,19 +435,35 @@ const (
 )
 
 // readPost 读页面提交的表单。只接受本页面提交的，挡住别的网站借浏览器里记住的登录代发。
-func readPost(w http.ResponseWriter, r *http.Request) bool {
+func readPost(w http.ResponseWriter, r *http.Request) bool { return readForm(w, r, 64<<10) }
+
+// readForm 同 readPost，limit 是请求体上限。带文件的表单（multipart）也收，文件在 r.MultipartForm 里，用完调 dropForm
+func readForm(w http.ResponseWriter, r *http.Request, limit int64) bool {
 	if o := r.Header.Get("Origin"); o != "" {
 		if u, err := url.Parse(o); err != nil || u.Host != r.Host {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return false
 		}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	if err := r.ParseForm(); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	var err error
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "multipart/form-data" {
+		err = r.ParseMultipartForm(8 << 20)
+	} else {
+		err = r.ParseForm()
+	}
+	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return false
 	}
 	return true
+}
+
+// dropForm 删掉 multipart 表单超出内存上限时写到临时目录的文件
+func dropForm(r *http.Request) {
+	if r.MultipartForm != nil {
+		r.MultipartForm.RemoveAll()
+	}
 }
 
 func postedMsg(r *http.Request) msgForm {
@@ -453,20 +473,33 @@ func postedMsg(r *http.Request) msgForm {
 		Body:    strings.TrimSpace(r.PostForm.Get("body")),
 		Due:     r.PostForm.Get("due"),
 		Urgency: r.PostForm.Get("urgency"),
+		Drop:    r.PostForm["drop"],
 	}
 }
 
 func (s *Server) messagePost(w http.ResponseWriter, r *http.Request, l *Lang) {
-	if !readPost(w, r) {
+	if !readForm(w, r, msgPostLimit) {
 		return
 	}
+	defer dropForm(r)
 	sn, ok := s.snap(w, l)
 	if !ok {
 		return
 	}
 	f := postedMsg(r)
 	m, errs := s.validate(sn, l, f)
+	var ups []upload
+	if !sn.cfg.NoImages {
+		var imgErrs []string
+		ups, imgErrs = readImages(r, l, maxImages, nil)
+		errs = append(errs, imgErrs...)
+	}
 	if len(errs) == 0 {
+		if err := s.writeImages(ups); err != nil {
+			s.fail(w, err)
+			return
+		}
+		m.Images = uploadNames(ups)
 		if _, err := s.st.AddMessage(m); err != nil {
 			s.fail(w, err)
 			return

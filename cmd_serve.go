@@ -69,6 +69,7 @@ func cmdServe(args []string) error {
 	tr := &translator{e: e, run: runClaude}
 	go tr.loop(ctx)
 	go (&rater{e: e, run: runClaude, dir: sum.dir, countLines: srv.CountLines}).loop(ctx)
+	go clearImages(ctx, srv)
 	srv.Ops = web.Ops{EditTask: e.editTask, ReviewNow: sum.ReviewNow, Summarize: sum.Now, Untranslated: tr.Untranslated, PasswordSet: os.Getenv(passwordEnv) != "",
 		// 两条登录检查各要一秒左右，设置页每次打开都查，同时跑
 		Connections: func(ctx context.Context) (web.CLIStatus, web.CLIStatus) {
@@ -117,6 +118,24 @@ func cmdServe(args []string) error {
 		return syscall.Exec(exe, os.Args, os.Environ())
 	}
 	return nil
+}
+
+// clearImages 启动时和之后每小时清理一次完成满 web.KeepDoneImages 的任务的反馈图片
+func clearImages(ctx context.Context, srv *web.Server) {
+	tick := time.NewTicker(time.Hour)
+	defer tick.Stop()
+	for {
+		if n, err := srv.ClearImages(time.Now().Add(-web.KeepDoneImages)); err != nil {
+			log.Printf("clear images: %v", err)
+		} else if n > 0 {
+			log.Printf("clear images: %d", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // watchActivity 每 5 分钟重新拉提交、推送、构建记录，每分钟把在等推送、部署的任务往前推。

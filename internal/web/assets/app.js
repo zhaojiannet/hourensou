@@ -12,6 +12,98 @@ if (body && count) {
   update();
 }
 
+// 长边超过这个像素数的图先缩小：Claude 读图时也会缩到更小，再大看不出差别
+const maxEdge = 2560;
+
+// shrink 在上传前压缩图片：缩小尺寸，能导出 WebP 的浏览器转成 WebP，比原图小才用。GIF 可能是动图，不动
+const shrink = async (file) => {
+  if (file.type === 'image/gif') return file;
+  let bmp;
+  try {
+    bmp = await createImageBitmap(file);
+  } catch {
+    return file;
+  }
+  const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close();
+  const encode = (type) => new Promise((resolve) => canvas.toBlob(resolve, type, 0.9));
+  let blob = await encode('image/webp');
+  // 不支持导出 WebP 的浏览器按标准退回 PNG：这时只缩小尺寸，格式跟原图一样
+  if (blob?.type !== 'image/webp' && scale < 1) blob = await encode(file.type);
+  if (!blob || blob.size >= file.size) return file;
+  return new File([blob], file.name.replace(/\.\w+$/, '') + '.' + blob.type.split('/')[1], { type: blob.type });
+};
+
+// 这里查张数和大小只为提交前提示，服务端 readImages 还会再查
+const picker = document.querySelector('[data-images]');
+if (picker) {
+  const input = picker.querySelector('input[type="file"]');
+  const list = picker.querySelector('[data-previews]');
+  const hint = picker.querySelector('[data-images-hint]');
+  const idle = hint.textContent;
+  const types = input.accept.split(',');
+  const submit = input.form.querySelector('button[type="submit"]:not([formaction])');
+  const files = [];
+  // 改反馈时，已有的图没勾删除的也占名额
+  const room = () => Number(input.dataset.max) - picker.querySelectorAll('input[name="drop"]:not(:checked)').length;
+  const render = () => {
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f);
+    input.files = dt.files;
+    for (const img of list.querySelectorAll('img')) URL.revokeObjectURL(img.src);
+    list.replaceChildren(...files.map((f, i) => {
+      const li = document.createElement('li');
+      li.className = 'flex flex-col items-start gap-1';
+      const img = document.createElement('img');
+      Object.assign(img, { src: URL.createObjectURL(f), alt: f.name, className: 'size-20 rounded-md object-cover ring-1 ring-zinc-950/10 dark:ring-white/10' });
+      const btn = document.createElement('button');
+      Object.assign(btn, { type: 'button', textContent: list.dataset.remove, className: 'cursor-pointer text-sm/5 text-zinc-500 hover:text-zinc-950 sm:text-xs/5 dark:text-zinc-400 dark:hover:text-white' });
+      btn.addEventListener('click', () => {
+        files.splice(i, 1);
+        render();
+      });
+      li.append(img, btn);
+      return li;
+    }));
+  };
+  const add = async (picked) => {
+    const problems = [];
+    if (submit) submit.disabled = true;
+    for (const f of picked) {
+      if (!types.includes(f.type)) {
+        problems.push(hint.dataset.badType.replace('{name}', f.name));
+        continue;
+      }
+      if (files.length >= room()) {
+        problems.push(hint.dataset.tooMany);
+        break;
+      }
+      const small = await shrink(f);
+      if (small.size > Number(input.dataset.bytes)) {
+        problems.push(hint.dataset.tooBig.replace('{name}', f.name));
+        continue;
+      }
+      files.push(small);
+    }
+    if (submit) submit.disabled = false;
+    render();
+    hint.textContent = problems.length ? problems.join(' ') : idle;
+    hint.toggleAttribute('data-bad', problems.length > 0);
+  };
+  // 新选的文件会替换掉文件框里原有的，所以先存到 files 再一起放回去
+  input.addEventListener('change', () => add([...input.files]));
+  input.form.addEventListener('paste', (e) => {
+    const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+    if (imgs.length === 0) return;
+    e.preventDefault();
+    add(imgs);
+  });
+}
+
 // 内网用 http 访问时不是安全上下文，浏览器不提供 navigator.clipboard，只能用 execCommand
 const writeClipboard = async (s) => {
   if (navigator.clipboard && window.isSecureContext) {

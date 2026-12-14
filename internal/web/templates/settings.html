@@ -125,6 +125,18 @@
 </form>
 </section>
 
+<section class="flex scroll-mt-20 flex-col gap-3 border-t {{c "line"}} pt-10" id="images">
+<div><h2 class="{{c "subhead"}}">{{$l.T "set_images"}}</h2><p class="{{c "muted"}}">{{$l.T "set_images_hint" "d" .KeepDays}}</p></div>
+{{- template "setNotice" (dict "P" $p "Here" "images")}}
+<form class="flex flex-col gap-5 {{c "panel"}} p-6" method="post" action="{{$l.Base}}/settings/images">
+<label class="flex items-start gap-3"><input class="mt-1 size-4" type="checkbox" name="on"{{if .ImagesOn}} checked{{end}}><span><span class="font-medium">{{$l.T "set_images_on"}}</span><span class="block {{c "muted"}}">{{$l.T "set_images_on_hint"}}</span></span></label>
+<div class="{{c "actions"}}"><button class="{{c "primary"}} px-4 py-2" type="submit">{{$l.T "set_save"}}</button></div>
+</form>
+<form class="flex flex-wrap items-center justify-between gap-4 {{c "panel"}} px-6 py-4" method="post" action="{{$l.Base}}/settings/images/clear" data-confirm="{{$l.T "set_images_confirm"}}">
+<p class="tabular-nums">{{$l.T "set_images_usage" "n" .ImageCount "mb" .ImageMB}}</p>
+<button class="{{c "danger"}}" type="submit">{{$l.T "set_images_clear"}}</button></form>
+</section>
+
 <section class="flex scroll-mt-20 flex-col gap-3 border-t {{c "line"}} pt-10" id="access">
 <h2 class="{{c "subhead"}}">{{$l.T "set_access"}}</h2>
 {{- template "setNotice" (dict "P" $p "Here" "access")}}

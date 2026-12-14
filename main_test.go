@@ -281,6 +281,19 @@ func TestInboxFilters(t *testing.T) {
 	}
 }
 
+func TestInboxListsImagePathsForClaudeToRead(t *testing.T) {
+	e := testEnv(t)
+	e.st.AddMessage(store.Message{Body: "看截图", Project: "/a", Images: []store.Image{{File: "x.png"}}})
+	var out bytes.Buffer
+	if err := e.inbox(&out, "/a"); err != nil {
+		t.Fatal(err)
+	}
+	want := "    image: " + filepath.Join(paths.Uploads(e.dataDir), "x.png") + "\n"
+	if s := out.String(); !strings.Contains(s, want) {
+		t.Fatalf("应列出图片的绝对路径:\n%s", s)
+	}
+}
+
 func ptrS(s string) *string { return &s }
 
 func TestPagePassword(t *testing.T) {
