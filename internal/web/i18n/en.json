@@ -143,6 +143,7 @@
     "img_remove": "Remove",
     "img_alt": "Attached image",
     "img_cleared": "{n} images removed",
+    "msg_from": "From {x}",
     "img_cleared_one": "1 image removed",
     "err_img_count": "You can attach up to {max} images.",
     "err_img_size": "“{name}” is larger than {mb} MB.",

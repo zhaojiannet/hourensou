@@ -777,3 +777,25 @@ func TestMessageInExcludedProjectHidesName(t *testing.T) {
 		t.Fatalf("隐藏项目的反馈不显示项目名:\n%s", body)
 	}
 }
+
+func TestMessageIPShownOnlyOnThisMachine(t *testing.T) {
+	f := setup(t)
+	f.do(t, "POST", "/zh/message", url.Values{"about": {"new"}, "body": {strings.Repeat("字", 30)}}, "pw")
+	p, _ := f.st.Pending()
+	if len(p) != 1 || p[0].IP != "127.0.0.1" {
+		t.Fatalf("应记下提交人的 IP: %+v", p)
+	}
+	if _, body := f.do(t, "GET", "/zh/message", nil, "pw"); strings.Contains(body, "来自 127.0.0.1") || strings.Contains(body, "visitors?ip=") {
+		t.Fatal("从局域网打开的页面上不能出现提交人的 IP")
+	}
+	f.local = true
+	if _, body := f.do(t, "GET", "/zh/message", nil, "pw"); !strings.Contains(body, "来自 127.0.0.1") || !strings.Contains(body, "/zh/settings/visitors?ip=127.0.0.1") {
+		t.Fatal("本机打开要显示来源，点进去是这个 IP 的访问记录")
+	}
+	cfg, _ := config.Load(f.dir)
+	cfg.Visitors = map[string]string{"127.0.0.1": "小林"}
+	cfg.Save(f.dir)
+	if _, body := f.do(t, "GET", "/zh/message", nil, "pw"); !strings.Contains(body, "来自 小林") {
+		t.Fatal("访客页给 IP 起了名字时显示名字")
+	}
+}

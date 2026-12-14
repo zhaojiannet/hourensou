@@ -21,6 +21,8 @@ type Message struct {
 	Reply            string
 	RepliedAt        int64
 	Images           []Image
+	// IP 是提交反馈的电脑，只在本机打开的页面上显示
+	IP string
 }
 
 // Image 是反馈附带的一张图。File 是图片目录下的文件名，按内容取哈希，几条反馈贴了同一张图时共用一个文件。
@@ -33,12 +35,12 @@ type Image struct {
 var Urgencies = []string{"normal", "soon", "now"}
 
 const msgCols = `id, COALESCE(task_id, 0), project, body, want_by, urgency, created_at,
-delivered_session, delivered_at, reply, replied_at`
+delivered_session, delivered_at, reply, replied_at, ip`
 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
 	err := r.Scan(&m.ID, &m.TaskID, &m.Project, &m.Body, &m.WantBy, &m.Urgency, &m.CreatedAt,
-		&m.DeliveredSession, &m.DeliveredAt, &m.Reply, &m.RepliedAt)
+		&m.DeliveredSession, &m.DeliveredAt, &m.Reply, &m.RepliedAt, &m.IP)
 	return m, err
 }
 
@@ -52,8 +54,8 @@ func (s *Store) AddMessage(m Message) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO messages (task_id, project, body, want_by, urgency, created_at) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?)`,
-		m.TaskID, m.Project, strings.TrimSpace(m.Body), m.WantBy, m.Urgency, s.now())
+	res, err := tx.Exec(`INSERT INTO messages (task_id, project, body, want_by, urgency, created_at, ip) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?, ?)`,
+		m.TaskID, m.Project, strings.TrimSpace(m.Body), m.WantBy, m.Urgency, s.now(), m.IP)
 	if err != nil {
 		return 0, err
 	}

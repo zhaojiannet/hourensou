@@ -142,6 +142,7 @@
     "img_remove": "削除",
     "img_alt": "フィードバックの添付画像",
     "img_cleared": "画像 {n} 枚は削除済み",
+    "msg_from": "送信元 {x}",
     "err_img_count": "画像は {max} 枚までです。",
     "err_img_size": "「{name}」が {mb}MB を超えています。",
     "err_img_type": "「{name}」は PNG・JPEG・WebP・GIF の画像ではありません。",

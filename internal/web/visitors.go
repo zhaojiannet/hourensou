@@ -15,12 +15,17 @@ import (
 // 这么多秒内打开过页面的访客标成「刚刚在看」。页面打开后不跟服务保持连接，只能这样估
 const visitorRecent = 5 * 60
 
-// recordVisit 记下别的电脑打开的一次页面，本机打开的不记
-func (s *Server) recordVisit(r *http.Request) {
+func remoteIP(r *http.Request) string {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		ip = r.RemoteAddr
+		return r.RemoteAddr
 	}
+	return ip
+}
+
+// recordVisit 记下别的电脑打开的一次页面，本机打开的不记
+func (s *Server) recordVisit(r *http.Request) {
+	ip := remoteIP(r)
 	ua := r.Header.Get("User-Agent")
 	if len(ua) > 500 {
 		ua = ua[:500]

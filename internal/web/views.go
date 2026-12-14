@@ -597,6 +597,8 @@ type msgView struct {
 	Images  []string
 	// Cleared 是已经清理掉的图片张数
 	Cleared int
+	// From 是提交人 IP 在访客页起的名字，没起名就是 IP；模板只在本机打开时显示
+	IP, From string
 	// At 是新增或收到回复的时间，比这个浏览器上次打开反馈页时新的在列表上亮红点
 	At int64
 }
@@ -605,6 +607,10 @@ func (sn *snapshot) msgView(l *Lang, m store.Message) msgView {
 	v := msgView{ID: m.ID, Unsent: m.DeliveredAt == 0, Body: sn.text(m.Body), Reply: sn.text(m.Reply), At: max(m.CreatedAt, m.RepliedAt)}
 	v.Images = liveImages(m.Images)
 	v.Cleared = len(m.Images) - len(v.Images)
+	v.IP, v.From = m.IP, m.IP
+	if n := sn.cfg.Visitors[m.IP]; n != "" {
+		v.From = n
+	}
 	switch {
 	case m.TaskID != 0:
 		t, ok := sn.byID[m.TaskID]

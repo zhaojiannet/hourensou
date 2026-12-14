@@ -499,7 +499,7 @@ func (s *Server) messagePost(w http.ResponseWriter, r *http.Request, l *Lang) {
 			s.fail(w, err)
 			return
 		}
-		m.Images = uploadNames(ups)
+		m.Images, m.IP = uploadNames(ups), remoteIP(r)
 		if _, err := s.st.AddMessage(m); err != nil {
 			s.fail(w, err)
 			return

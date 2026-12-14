@@ -142,6 +142,7 @@
     "img_remove": "删除",
     "img_alt": "反馈附带的图片",
     "img_cleared": "{n} 张图片已清理",
+    "msg_from": "来自 {x}",
     "err_img_count": "图片最多 {max} 张。",
     "err_img_size": "「{name}」超过 {mb}MB。",
     "err_img_type": "「{name}」不是 PNG、JPEG、WebP、GIF 图片。",
