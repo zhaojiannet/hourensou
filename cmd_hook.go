@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -244,7 +245,7 @@ func (e *env) registerAs(transcriptPath, cwd, project string) (string, error) {
 	return start, nil
 }
 
-// ensureServer 确认页面服务在跑、是当前这版程序、密码设置跟现在一致；不是就（重新）启动。
+// ensureServer 确认页面服务在跑、密码设置跟现在一致，本程序是插件当前安装的那一版时还要确认服务也是这一版；不是就（重新）启动。
 // 返回要告诉 Claude 的提示，没有问题时返回空字符串。
 func ensureServer(dataDir string, cfg config.Config) string {
 	port, password := cfg.Port, pagePassword(cfg)
@@ -254,6 +255,10 @@ func ensureServer(dataDir string, cfg config.Config) string {
 	h := health(port, password)
 	switch {
 	case current(h):
+		return ""
+	case h.status == http.StatusOK && h.auth == (password != "") && staleHook(dataDir):
+		// 会话开在插件升级或降级之前，钩子跑的还是当时的程序；换掉跑着的服务就退回这个过时的版本，
+		// 当前安装版的会话又会换回去，页面在两版之间来回切。密码设置不符时照样换，不能让页面没了密码
 		return ""
 	case h.status == http.StatusOK || h.status == http.StatusUnauthorized:
 		// 旧程序，或者密码改过、加上或去掉了（旧服务用旧密码，会回 401）
@@ -271,6 +276,63 @@ func ensureServer(dataDir string, cfg config.Config) string {
 		}
 	}
 	return "Hourensou 的页面服务启动后没有响应，详情见 " + paths.ServeLog(dataDir)
+}
+
+// staleHook 为真表示本程序不是插件当前安装的那一版：会话开在升级或降级之前，钩子还在跑当时版本目录里的程序。
+// 安装记录是 Claude Code 的 plugins/installed_plugins.json，读不到、认不出时当作当前版，服务版本不同就换
+func staleHook(dataDir string) bool {
+	// 用 --plugin-dir 临时加载时，数据目录以 -inline 结尾，程序不在安装记录的任何版本目录里
+	if strings.HasSuffix(filepath.Base(dataDir), "-inline") {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	dir, err := paths.ClaudeDir()
+	if err != nil {
+		return false
+	}
+	return notInstalled(filepath.Join(dir, "plugins", "installed_plugins.json"), exe)
+}
+
+func notInstalled(record, exe string) bool {
+	b, err := os.ReadFile(record)
+	if err != nil {
+		return false
+	}
+	var f struct {
+		Plugins map[string][]struct {
+			InstallPath string `json:"installPath"`
+		} `json:"plugins"`
+	}
+	if json.Unmarshal(b, &f) != nil {
+		return false
+	}
+	exe = realPath(exe)
+	found := false
+	for name, installs := range f.Plugins {
+		if !strings.HasPrefix(name, "hourensou@") {
+			continue
+		}
+		for _, in := range installs {
+			if in.InstallPath == "" {
+				continue
+			}
+			found = true
+			if strings.HasPrefix(exe, realPath(in.InstallPath)+string(filepath.Separator)) {
+				return false
+			}
+		}
+	}
+	return found
+}
+
+func realPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
 }
 
 type healthz struct {

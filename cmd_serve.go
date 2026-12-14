@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -44,6 +45,12 @@ func cmdServe(args []string) error {
 		return err
 	}
 	defer e.close()
+	// 先占端口再写进程号：端口被占时写了进程号，退出时又删掉，跑着的那个服务的进程号就丢了，stopServer 再也停不掉它
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", e.cfg.Port))
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	srv, err := web.New(e.st, e.dataDir, pagePassword(e.cfg), build)
 	if err != nil {
 		return err
@@ -56,7 +63,7 @@ func cmdServe(args []string) error {
 	}
 	defer removeIfMine(pidFile)
 
-	hs := &http.Server{Addr: fmt.Sprintf(":%d", e.cfg.Port), Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	var restart atomic.Bool
@@ -104,8 +111,8 @@ func cmdServe(args []string) error {
 			return
 		}
 	}()
-	log.Printf("hourensou %s listening on %s", build, hs.Addr)
-	if err := hs.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	log.Printf("hourensou %s listening on %s", build, ln.Addr())
+	if err := hs.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	if restart.Load() {

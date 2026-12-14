@@ -320,3 +320,85 @@ func TestStopRegistersLateSession(t *testing.T) {
 		t.Fatalf("没跑过 SessionStart 的会话也要登记，好收留言: %+v", pr)
 	}
 }
+
+func TestStaleSessionLeavesServerAloneSoPageDoesNotFlipBetweenVersions(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	record := filepath.Join(claudeDir, "plugins", "installed_plugins.json")
+	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	install := func(path string) {
+		t.Helper()
+		b := fmt.Appendf(nil, `{"version":2,"plugins":{"hourensou@hourensou":[{"scope":"user","installPath":%q}]}}`, path)
+		if err := os.WriteFile(record, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"build":"other","auth":false}`)
+	}))
+	defer srv.Close()
+	cfg := config.Config{Port: srv.Listener.Addr().(*net.TCPAddr).Port}
+	// serve.log 占成目录，要换服务时 startServer 打不开日志就返回错误，不会真去启动
+	dataDir := func(name string) string {
+		d := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(paths.ServeLog(d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	replaces := func(dir string) bool {
+		t.Helper()
+		return strings.Contains(ensureServer(dir, cfg), "启动失败")
+	}
+
+	install(filepath.Join(t.TempDir(), "0.9.9"))
+	if replaces(dataDir("hourensou-hourensou")) {
+		t.Fatal("本程序不是当前安装版，不应去换跑着的服务")
+	}
+	if !replaces(dataDir("hourensou-inline")) {
+		t.Fatal("--plugin-dir 加载的程序不在安装记录里，服务版本不同就该换")
+	}
+	t.Setenv(passwordEnv, "pw")
+	if !replaces(dataDir("hourensou-hourensou")) {
+		t.Fatal("跑着的服务没密码而设置里有，过时的会话也要换掉它")
+	}
+	t.Setenv(passwordEnv, "")
+
+	install(filepath.Dir(exe))
+	if !replaces(dataDir("hourensou-hourensou")) {
+		t.Fatal("本程序是当前安装版，应该换掉不同版本的服务")
+	}
+	os.Remove(record)
+	if !replaces(dataDir("hourensou-hourensou")) {
+		t.Fatal("读不到安装记录时服务版本不同就该换")
+	}
+}
+
+func TestServeLeavesPIDFileWhenPortTakenSoRunningServerCanStillBeStopped(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_PLUGIN_DATA", dir)
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := (config.Config{Port: ln.Addr().(*net.TCPAddr).Port}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	pidFile := paths.ServePID(dir)
+	if err := os.WriteFile(pidFile, []byte("999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdServe(nil); err == nil {
+		t.Fatal("端口被占时应该启动失败")
+	}
+	if b, err := os.ReadFile(pidFile); err != nil || string(b) != "999\n" {
+		t.Fatalf("跑着的服务的进程号应该留着，got %q, %v", b, err)
+	}
+}
