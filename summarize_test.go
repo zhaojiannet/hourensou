@@ -425,6 +425,52 @@ func TestSummarizeFollowsOnlyDoneTaskOfProject(t *testing.T) {
 	}
 }
 
+func TestSummarizeRefiningJustFinishedWorkKeepsTaskDoneAndMovesDoneTime(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	done := store.Done
+	earlier := e.st.Now().Add(-time.Hour).Unix()
+	mine, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("官网设计"), Status: &done, At: earlier})
+	other, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("别的会话做完的"), Status: &done, At: earlier})
+
+	ops := fmt.Sprintf(`{"ops":[
+{"action":"update","id":%d,"status":"done","log":"首页改排版"},
+{"action":"update","id":%d,"status":"done","log":"顺手改了一处"}]}`, mine, other)
+	s, _ := testSummarizer(t, e, func(string) (string, error) { return ops, nil })
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "首页排版再紧凑点")
+	s.tick(context.Background())
+
+	if tk, _ := e.st.Task(mine); tk.Status != store.Done || tk.DoneAt <= earlier {
+		t.Errorf("这个会话里完成后接着改，应保持完成、完成时间挪到这次: %+v", tk)
+	}
+	if tk, _ := e.st.Task(other); tk.Status != store.Done || tk.DoneAt != earlier {
+		t.Errorf("别的会话完成的任务，完成时间不该变: %+v", tk)
+	}
+}
+
+func TestSummarizeRefiningDeployedTaskNeitherReopensNorMovesDoneTimeBack(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	sha := gitRun(t, root, "rev-parse", "HEAD")
+	gitRun(t, root, "push", "-q", "origin", "main")
+	if err := saveWorkers(e.dataDir, map[string]string{"acme/site": "tag1"}); err != nil {
+		t.Fatal(err)
+	}
+	// 构建完成写的完成时间晚于这段对话的最后一条记录
+	built := e.st.Now().Add(-time.Minute).Unix()
+	done := store.Done
+	id, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("官网设计"), Status: &done, Commits: []string{sha}, At: built})
+
+	ops := fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"status":"done","log":"首页改排版"}]}`, id)
+	s, _ := testSummarizer(t, e, func(string) (string, error) { return ops, nil })
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "首页排版再紧凑点")
+	s.tick(context.Background())
+
+	if tk, _ := e.st.Task(id); tk.Status != store.Done || tk.AutoDone || tk.DoneAt != built {
+		t.Errorf("提交早已上线，接着改不该改回待部署，完成时间也不该往回挪: %+v", tk)
+	}
+}
+
 func TestSummarizeSkipsExcludedKeepsClaudeReport(t *testing.T) {
 	e := testEnv(t)
 	root := t.TempDir()

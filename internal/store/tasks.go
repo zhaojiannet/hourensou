@@ -101,7 +101,7 @@ type Task struct {
 	AutoDone bool
 	// UpdatedBy 是最后一次改它的是谁：ByAuto（后台整理）、ByManual（命令行），空表示更早的版本没记
 	UpdatedBy string
-	// Follows 是这条接着做的那条任务：那条完成后，同一件事上追加、返修、再调整的工作另建成这条
+	// Follows 是这条接着做的那条任务：那条完成后另起的下一步，或别的会话里接着它再做的工作
 	Follows int64
 }
 
@@ -136,6 +136,9 @@ type Patch struct {
 	AutoDone *bool
 	// By 记到 Task.UpdatedBy，空表示不改。命令行改了后台整理的结果时记一条纠正，后台整理时拿来参考
 	By string
+	// Redone：已完成的任务又接着改了，状态不变，完成时间挪到这次。「已完成」列表和工作量重评按它算；
+	// 周报按 task_logs 里的状态记录归周（internal/web/week.go 的 classifyWeek），不跟着挪
+	Redone bool
 }
 
 type Log struct {
@@ -355,6 +358,9 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 		}
 		t.Status = ns
 		logStatus = ns
+	} else if p.Redone && t.Status == Done && at > t.DoneAt {
+		// at 是这段对话最后一条记录的时间，可能早于 advance 按构建完成写的完成时间
+		t.DoneAt = at
 	}
 	if t.Status != Doing && (t.WaitTask != 0 || t.WaitNote != "") {
 		return errors.New("--wait-task / --wait only apply to status doing")
