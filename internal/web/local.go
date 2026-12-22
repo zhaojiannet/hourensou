@@ -631,6 +631,7 @@ type editPage struct {
 	Progress         int
 	Private          bool
 	Statuses, Stages []opt
+	Was              map[string]string
 }
 
 // quickSources 是编辑页来源输入框下面直接列出的已有来源个数
@@ -641,6 +642,8 @@ func (s *Server) editForm(l *Lang, cfg config.Config, t store.Task) (*editPage, 
 		Start: t.PlanStart, Due: t.Due, Progress: t.Progress, Private: t.Private}
 	f.setStatus(l, t.Status)
 	f.setStage(l, t.Stage)
+	f.Was = map[string]string{"title": t.Title, "source": t.Source, "status": string(t.Status), "stage": stageValue(t.Stage), "progress": strconv.Itoa(t.Progress),
+		"wait": t.WaitNote, "todo": t.Todo, "start": t.PlanStart, "due": t.Due, "private": onOff(t.Private)}
 	labels, err := s.st.Labels()
 	if err != nil {
 		return nil, err
@@ -650,6 +653,13 @@ func (s *Server) editForm(l *Lang, cfg config.Config, t store.Task) (*editPage, 
 	}
 	f.setSources(store.SplitSources(t.Source))
 	return f, nil
+}
+
+func onOff(v bool) string {
+	if v {
+		return "on"
+	}
+	return ""
 }
 
 func (f *editPage) setSources(names []string) {
@@ -723,6 +733,11 @@ func (s *Server) editTask(w http.ResponseWriter, r *http.Request, l *Lang) {
 		e.Title, e.WaitNote, e.Todo, e.Start, e.Due, e.Note = f.Get("title"), f.Get("wait"), f.Get("todo"), f.Get("start"), f.Get("due"), f.Get("note")
 		e.Private, e.Error = f.Get("private") == "on", msg
 		e.setSources(formSources(f))
+		for k := range e.Was {
+			if f.Has("was_" + k) {
+				e.Was[k] = f.Get("was_" + k)
+			}
+		}
 		if v, err := strconv.Atoi(f.Get("progress")); err == nil {
 			e.Progress = v
 		}
@@ -735,16 +750,25 @@ func (s *Server) editTask(w http.ResponseWriter, r *http.Request, l *Lang) {
 		s.render(w, r, l, http.StatusBadRequest, "edit", l.T("edit_page"), "board", e)
 	}
 	p := store.Patch{By: store.ByManual, Log: strings.TrimSpace(f.Get("note"))}
-	if v := strings.TrimSpace(f.Get("title")); v != t.Title {
+	changed := func(name, value, cur string) bool {
+		if f.Has("was_" + name) {
+			cur = f.Get("was_" + name)
+		}
+		return value != cur
+	}
+	if v := strings.TrimSpace(f.Get("title")); changed("title", v, t.Title) {
 		p.Title = &v
 	}
-	if v := store.JoinSources(formSources(f)); v != t.Source {
+	if v := store.JoinSources(formSources(f)); changed("source", v, t.Source) {
 		p.Source = &v
 	}
 	st, err := store.ParseStatus(f.Get("status"))
 	if err != nil {
 		fail(err.Error())
 		return
+	}
+	if !changed("status", string(st), string(t.Status)) {
+		st = t.Status
 	}
 	if st == store.Scheduled && f.Get("start") == "" {
 		fail(l.T("edit_need_start"))
@@ -753,7 +777,7 @@ func (s *Server) editTask(w http.ResponseWriter, r *http.Request, l *Lang) {
 	if st != t.Status {
 		p.Status = &st
 	}
-	if v := f.Get("stage"); st == store.Doing && v != "" && v != stageValue(t.Stage) {
+	if v := f.Get("stage"); st == store.Doing && v != "" && changed("stage", v, stageValue(t.Stage)) {
 		g, err := store.ParseStage(v)
 		if err != nil {
 			fail(err.Error())
@@ -761,22 +785,22 @@ func (s *Server) editTask(w http.ResponseWriter, r *http.Request, l *Lang) {
 		}
 		p.Stage = &g
 	}
-	if v, err := strconv.Atoi(f.Get("progress")); err == nil && v != t.Progress {
+	if v, err := strconv.Atoi(f.Get("progress")); err == nil && changed("progress", strconv.Itoa(v), strconv.Itoa(t.Progress)) {
 		p.Progress = &v
 	}
-	if v := strings.TrimSpace(f.Get("wait")); st == store.Doing && v != t.WaitNote {
+	if v := strings.TrimSpace(f.Get("wait")); st == store.Doing && changed("wait", v, t.WaitNote) {
 		p.WaitNote = &v
 	}
-	if v := strings.TrimSpace(f.Get("todo")); st == store.Doing && v != t.Todo {
+	if v := strings.TrimSpace(f.Get("todo")); st == store.Doing && changed("todo", v, t.Todo) {
 		p.Todo = &v
 	}
-	if v := f.Get("start"); v != t.PlanStart {
+	if v := f.Get("start"); changed("start", v, t.PlanStart) {
 		p.PlanStart = &v
 	}
-	if v := f.Get("due"); v != t.Due {
+	if v := f.Get("due"); changed("due", v, t.Due) {
 		p.Due = &v
 	}
-	if v := f.Get("private") == "on"; v != t.Private {
+	if v := f.Get("private") == "on"; changed("private", onOff(v), onOff(t.Private)) {
 		p.Private = &v
 	}
 	if st == store.Cancelled && t.CancelReason == "" {

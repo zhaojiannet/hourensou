@@ -862,6 +862,15 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 			return 0, errors.New("not a task of this project")
 		}
 		cur = &tasks[i]
+		fresh, err := s.e.st.Task(o.ID)
+		if err != nil {
+			return 0, err
+		}
+		// 模型看的是提问时的样子，这期间用户自己改过的，只补记录，不拿旧判断盖掉
+		if fresh.UpdatedBy == store.ByManual && (cur.UpdatedBy != store.ByManual || fresh.UpdatedAt != cur.UpdatedAt) {
+			cur = &fresh
+			o = op{Action: o.Action, ID: o.ID, Log: o.Log, Commits: o.Commits, Checks: o.Checks}
+		}
 	}
 	if o.Title != "" {
 		p.Title = &o.Title
