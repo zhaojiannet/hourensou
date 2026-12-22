@@ -88,7 +88,11 @@ func (t *translator) Untranslated() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	todo, err := t.todo(cfg, cfg.Enabled())
+	langs := cfg.Enabled()
+	if len(langs) < 2 {
+		return 0, nil
+	}
+	todo, err := t.todo(cfg, langs)
 	return len(todo), err
 }
 
