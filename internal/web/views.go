@@ -211,15 +211,27 @@ func (sn *snapshot) card(l *Lang, t store.Task) card {
 	return c
 }
 
+func trimWaiting(note string) string {
+	for _, p := range []string{"在等待", "在等", "等待", "等"} {
+		if rest, ok := strings.CutPrefix(note, p); ok && rest != "" && !strings.HasPrefix(rest, "级") {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return note
+}
+
 func (sn *snapshot) wait(l *Lang, t store.Task) *wait {
-	w := &wait{Note: t.WaitNote}
+	w := &wait{Note: trimWaiting(t.WaitNote)}
 	if t.WaitTask == 0 {
 		return w
 	}
 	target := sn.byID[t.WaitTask]
 	w.Done = target.Status == store.Done
 	if sn.public(target) {
-		w.Title, w.TaskID = target.Title, target.ID
+		w.Title = target.Title
+		if sn.shown(target) {
+			w.TaskID = target.ID
+		}
 	} else {
 		w.Title = l.T("other_work")
 	}
@@ -388,22 +400,18 @@ func (sn *snapshot) projectTasks() (open map[string][]store.Task, done map[strin
 	return open, done, roots
 }
 
-// activityRoots 是合计次数时算上的仓库：按项目页列出的项目，加上这些任务挂的提交所在的其他仓库
 func (sn *snapshot) activityRoots() []string {
-	open, _, roots := sn.projectTasks()
-	add := func(ts []store.Task) {
-		for _, t := range ts {
-			for _, r := range sn.commitRoots[t.ID] {
-				if !slices.Contains(roots, r) && !sn.cfg.Excluded(r) {
-					roots = append(roots, r)
-				}
+	var roots []string
+	for _, t := range sn.tasks {
+		if !sn.public(t) {
+			continue
+		}
+		for _, r := range append([]string{t.Project}, sn.commitRoots[t.ID]...) {
+			if !slices.Contains(roots, r) && !sn.cfg.Excluded(r) {
+				roots = append(roots, r)
 			}
 		}
 	}
-	for _, ts := range open {
-		add(ts)
-	}
-	add(sn.doneRecent())
 	return roots
 }
 
@@ -620,7 +628,10 @@ func (sn *snapshot) msgView(l *Lang, m store.Message) msgView {
 	case m.TaskID != 0:
 		t, ok := sn.byID[m.TaskID]
 		if ok && sn.public(t) {
-			v.About, v.TaskID, v.Project = t.Title, t.ID, sn.name(t.Project)
+			v.About, v.Project = t.Title, sn.name(t.Project)
+			if sn.shown(t) {
+				v.TaskID = t.ID
+			}
 		} else {
 			v.About = l.T("other_work")
 		}

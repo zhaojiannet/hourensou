@@ -19,6 +19,7 @@ func Monday(t time.Time) time.Time {
 
 type weekGroups struct {
 	Done, Doing, Blocked []store.Task
+	DoneAt               map[int64]int64
 }
 
 // classifyWeek 按状态记录推算 [start, end) 这一周：周内变成已完成的算「完成了」，按周内完成的时间排，新的在前；
@@ -29,8 +30,8 @@ func classifyWeek(tasks []store.Task, logs []store.Log, start, end time.Time, cu
 		events[l.TaskID] = append(events[l.TaskID], l)
 	}
 	s, e := start.Unix(), end.Unix()
-	var g weekGroups
 	doneAt := map[int64]int64{}
+	g := weekGroups{DoneAt: doneAt}
 	for _, t := range tasks {
 		var atStart, atEnd store.Status
 		doingInWeek, doneInWeek := false, false
@@ -97,7 +98,7 @@ func (s *Server) weekPage(sn *snapshot, l *Lang, monday time.Time) (weekPage, er
 	}
 	var tasks []store.Task
 	for _, t := range sn.tasks {
-		if sn.public(t) {
+		if sn.shown(t) {
 			tasks = append(tasks, t)
 		}
 	}
@@ -120,8 +121,8 @@ func (s *Server) weekPage(sn *snapshot, l *Lang, monday time.Time) (weekPage, er
 		grp := weekGroup{Kind: kind, Name: name}
 		for _, t := range ts {
 			c := sn.card(l, t)
-			if kind == "done" && t.Status != store.Done {
-				c.Finished = ""
+			if kind == "done" {
+				c.Finished = l.T("finished", "d", MD(time.Unix(g.DoneAt[t.ID], 0).In(sn.now.Location())))
 			}
 			grp.Items = append(grp.Items, weekItem{card: c, Pct: pct})
 		}
@@ -146,10 +147,7 @@ func report(l *Lang, sn *snapshot, week int, monday time.Time, g weekGroups) str
 
 	line(l.T("w_done"))
 	for _, t := range g.Done {
-		d := ""
-		if t.DoneAt > 0 {
-			d = MD(time.Unix(t.DoneAt, 0).In(sn.now.Location()))
-		}
+		d := MD(time.Unix(g.DoneAt[t.ID], 0).In(sn.now.Location()))
 		line(l.T("report_done", "p", sn.name(t.Project), "t", t.Title, "d", d))
 	}
 	if len(g.Done) == 0 {
@@ -158,12 +156,18 @@ func report(l *Lang, sn *snapshot, week int, monday time.Time, g weekGroups) str
 
 	line(l.T("w_doing"))
 	for _, t := range g.Doing {
-		parts := []string{l.T("report_pct", "n", t.Progress)}
+		var parts []string
+		if !sn.card(l, t).Held {
+			parts = append(parts, l.T("report_pct", "n", t.Progress))
+		}
 		if t.Due != "" && t.Status != store.Done {
 			parts = append(parts, l.T("report_due", "d", MDString(t.Due)))
 		}
 		if sn.overdueDays(t) > 0 {
 			parts = append(parts, l.T("report_late"))
+		}
+		if len(parts) == 0 {
+			parts = append(parts, statusLabel(l, t.Status))
 		}
 		line(l.T("report_item", "p", sn.name(t.Project), "t", t.Title, "x", strings.Join(parts, sep)))
 	}
@@ -180,6 +184,8 @@ func report(l *Lang, sn *snapshot, week int, monday time.Time, g weekGroups) str
 		target := w.Title
 		if target == "" {
 			target = w.Note
+		} else if w.Note != "" {
+			target += " · " + w.Note
 		}
 		x := l.T("report_wait", "x", target)
 		if w.Done {
