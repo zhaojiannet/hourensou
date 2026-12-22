@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -551,5 +552,100 @@ func TestUnpushedCommitNotMatchedToPushedSibling(t *testing.T) {
 	advance(e.st, &activity.Collector{})
 	if task, _ := e.st.Task(id); task.Status != store.Doing || task.Stage != store.Push {
 		t.Fatalf("f1 还没推送，不该完成: %+v", task)
+	}
+}
+
+func TestCommitStageLeftOnceEverythingPushed(t *testing.T) {
+	e := testEnv(t)
+	root := gitRepo(t)
+	doing, commit := store.Doing, store.Commit
+	id, err := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("改编辑页"), Status: &doing, Stage: &commit,
+		Commits: []string{gitRun(t, root, "rev-parse", "HEAD")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := func() store.Stage {
+		advance(e.st, &activity.Collector{})
+		task, _ := e.st.Task(id)
+		return task.Stage
+	}
+	if g := stage(); g != store.Commit {
+		t.Fatalf("提交还没推送，不改阶段: %q", g)
+	}
+	gitRun(t, root, "push", "-q", "origin", "main")
+	draft := filepath.Join(root, "draft.txt")
+	if err := os.WriteFile(draft, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if g := stage(); g != store.Commit {
+		t.Fatalf("还有没提交的改动，不改阶段: %q", g)
+	}
+	if err := os.Remove(draft); err != nil {
+		t.Fatal(err)
+	}
+	side := filepath.Join(t.TempDir(), "side")
+	gitRun(t, root, "worktree", "add", "-q", "-b", "side", side)
+	if err := os.WriteFile(filepath.Join(side, "draft.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if g := stage(); g != store.Commit {
+		t.Fatalf("另一个工作目录里有没提交的改动，不改阶段: %q", g)
+	}
+	gitRun(t, root, "worktree", "remove", "--force", side)
+	loose := filepath.Join(t.TempDir(), "loose")
+	gitRun(t, root, "worktree", "add", "-q", "--detach", loose)
+	if err := os.WriteFile(filepath.Join(loose, "draft.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if g := stage(); g != store.Verify {
+		t.Fatalf("都推送了，只剩临时检出的目录里有改动，应改成待验证: %q", g)
+	}
+	if task, _ := e.st.Task(id); task.Status != store.Doing {
+		t.Fatalf("只改阶段，不标完成: %+v", task)
+	}
+}
+
+func TestSettledRunsNoProgramFromRepoConfig(t *testing.T) {
+	for key, attr := range map[string]string{"core.fsmonitor": "x", "filter.x.clean": "x", "filter.x.process": "x", "filter.x\xff.clean": "x\xff"} {
+		t.Run(strconv.QuoteToASCII(key), func(t *testing.T) {
+			root := gitRepo(t)
+			for name, body := range map[string]string{".gitattributes": "* filter=" + attr + "\n", "a.txt": "a"} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gitRun(t, root, "add", ".")
+			gitRun(t, root, "commit", "-q", "-m", "b")
+			gitRun(t, root, "push", "-q", "origin", "main")
+			if !activity.Settled(root) {
+				t.Fatal("没有指定程序时应能判断")
+			}
+			mark := filepath.Join(t.TempDir(), "ran")
+			gitRun(t, root, "config", key, "touch "+mark+"; cat")
+			later := time.Now().Add(time.Hour)
+			if err := os.Chtimes(filepath.Join(root, "a.txt"), later, later); err != nil {
+				t.Fatal(err)
+			}
+			activity.Settled(root)
+			if _, err := os.Stat(mark); err == nil {
+				t.Fatal("运行了仓库配置里指定的程序")
+			}
+			gitRun(t, root, "status", "--porcelain")
+			if _, err := os.Stat(mark); err != nil {
+				t.Fatal("直接运行 git status 应会触发，否则这个测试测不到东西")
+			}
+		})
+	}
+}
+
+func TestSettledRefusesLocalLFSExtension(t *testing.T) {
+	root := gitRepo(t)
+	gitRun(t, root, "push", "-q", "origin", "main")
+	if !activity.Settled(root) {
+		t.Fatal("没有扩展配置时应能判断")
+	}
+	gitRun(t, root, "config", "lfs.extension.x.clean", "cat")
+	if activity.Settled(root) {
+		t.Fatal("仓库配置里指定了 LFS 扩展程序，不能查")
 	}
 }

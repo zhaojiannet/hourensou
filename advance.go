@@ -33,7 +33,6 @@ func loadWorkers(dataDir string) map[string]string {
 	return m
 }
 
-// unpushedOf 返回还没推送的提交，每个提交在它自己的仓库里查。判断不了（没有远程仓库、找不到提交、提交已被改写掉）时返回错误，调用方都按已上线处理，不让任务一直卡在等待。
 // 只要有一个确定没推送就不报错：改写前后的提交可能挂在同一个任务上，要等新的那个推送
 func unpushedOf(st *store.Store, commits []store.CommitRef) ([]string, error) {
 	var out []string
@@ -162,6 +161,7 @@ func (e *env) holdDone(commits []store.CommitRef, p *store.Patch) string {
 // advance 把在等推送、部署的任务往前推：推送了、构建成功了就自动改成完成。页面服务每分钟跑一次。
 func advance(st *store.Store, col *activity.Collector) {
 	reopenUnpushed(st)
+	leaveCommitStage(st)
 	tasks, err := st.AutoTasks()
 	if err != nil {
 		log.Print(err)
@@ -169,6 +169,36 @@ func advance(st *store.Store, col *activity.Collector) {
 	}
 	for _, t := range tasks {
 		if err := advanceTask(st, col, t); err != nil {
+			log.Printf("task #%d: %v", t.ID, err)
+		}
+	}
+}
+
+func leaveCommitStage(st *store.Store) {
+	tasks, err := st.Tasks("")
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	for _, t := range tasks {
+		if t.Status != store.Doing || t.Stage != store.Commit || t.AutoDone {
+			continue
+		}
+		commits, err := st.CommitRefs(t.ID)
+		if err != nil || len(commits) == 0 {
+			continue
+		}
+		if un, err := unpushedOf(st, commits); err != nil || len(un) > 0 {
+			continue
+		}
+		roots, _ := byRoot(commits)
+		if !slices.Contains(roots, t.Project) {
+			roots = append(roots, t.Project)
+		}
+		if slices.ContainsFunc(roots, func(r string) bool { return !activity.Settled(r) }) {
+			continue
+		}
+		if err := setStage(st, t, store.Verify); err != nil {
 			log.Printf("task #%d: %v", t.ID, err)
 		}
 	}

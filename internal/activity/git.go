@@ -12,10 +12,10 @@ import (
 )
 
 // Git 在仓库里运行 git，返回去掉首尾空白的输出。
-// 要查的仓库可能是别人打包来的，.git/config 里能指定检查签名（gpg.program）、补取对象（core.sshCommand）时运行的程序，这两样都关掉。
+// 要查的仓库可能是别人打包来的，.git/config 里能指定检查签名（gpg.program）、补取对象（core.sshCommand）、查文件改动（core.fsmonitor）时运行的程序，这几样都关掉。
 func Git(root string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", root, "-c", "log.showSignature=false"}, args...)...)
-	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1")
+	cmd := exec.Command("git", append([]string{"-C", root, "-c", "log.showSignature=false", "-c", "core.fsmonitor=false"}, args...)...)
+	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
@@ -43,6 +43,45 @@ func Pushed(root, sha string) (bool, error) {
 		return false, ErrRewritten
 	}
 	return false, nil
+}
+
+func Settled(root string) bool {
+	out, err := Git(root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false
+	}
+	for i, tree := range strings.Split(out, "\n\n") {
+		lines := strings.Split(tree, "\n")
+		// 不在分支上的附加工作目录是临时检出，常年留着残余改动，算进来就永远判断不出已提交
+		if i > 0 && slices.Contains(lines, "detached") {
+			continue
+		}
+		dir := strings.TrimPrefix(lines[0], "worktree ")
+		if ownFilters(dir) {
+			return false
+		}
+		if changes, err := Git(dir, "status", "--porcelain", "--ignore-submodules=dirty"); err != nil || changes != "" {
+			return false
+		}
+		if pushed, err := Pushed(dir, "HEAD"); err != nil || !pushed {
+			return false
+		}
+	}
+	return true
+}
+
+// git status 会运行 filter 和 LFS 扩展里指定的程序，仓库自己的配置里有就不能查。
+// 用 --get-regexp 筛会漏掉名字里带非法 UTF-8 字节的，所以全部列出来比前缀
+func ownFilters(dir string) bool {
+	out, err := Git(dir, "config", "--list", "--show-scope", "--name-only")
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool {
+		scope, key, _ := strings.Cut(line, "\t")
+		return (scope == "local" || scope == "worktree") &&
+			(strings.HasPrefix(key, "filter.") || strings.HasPrefix(key, "lfs.extension."))
+	})
 }
 
 // Successor 给已经不在任何分支上的提交找改写后的提交，找不到时返回空。
