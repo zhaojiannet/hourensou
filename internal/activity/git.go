@@ -227,12 +227,12 @@ func Contains(root, sha, commit string) bool {
 
 // CommitTimes 返回 since 之后所有分支上（包括拉下来的远程分支）所有人的提交时间，以及最近一次提交的时间。
 func CommitTimes(root string, since time.Time) ([]time.Time, time.Time, error) {
-	out, err := Git(root, "log", "--all", "--since=@"+strconv.FormatInt(since.Unix(), 10), "--format=%ct")
+	out, err := Git(root, "log", "--exclude=refs/stash", "--all", "--since=@"+strconv.FormatInt(since.Unix(), 10), "--format=%ct")
 	if err != nil {
 		return nil, time.Time{}, err
 	}
 	times := parseUnixLines(out)
-	last, err := Git(root, "log", "--all", "-1", "--format=%ct")
+	last, err := Git(root, "log", "--exclude=refs/stash", "--all", "-1", "--format=%ct")
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -245,7 +245,7 @@ func CommitTimes(root string, since time.Time) ([]time.Time, time.Time, error) {
 
 // CommitCount 是所有分支上所有人的提交总数。
 func CommitCount(root string) (int, error) {
-	out, err := Git(root, "rev-list", "--all", "--count")
+	out, err := Git(root, "rev-list", "--exclude=refs/stash", "--all", "--count")
 	if err != nil {
 		return 0, err
 	}
