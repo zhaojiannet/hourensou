@@ -41,6 +41,7 @@ type Item struct {
 	At   time.Time
 	Kind Kind
 	Text string
+	Cwd  string
 }
 
 // Run 是一条写入 git 的命令的运行时间，还没读到结果时 End 为零值。
@@ -74,6 +75,14 @@ type line struct {
 	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+	Attachment struct {
+		Type        string          `json:"type"`
+		Prompt      json.RawMessage `json:"prompt"`
+		CommandMode string          `json:"commandMode"`
+		Origin      struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
+	} `json:"attachment"`
 }
 
 type block struct {
@@ -198,7 +207,7 @@ func Read(path string, offset int64, runs ...Run) (Chunk, int64, error) {
 }
 
 func parse(c *Chunk, b []byte) {
-	if len(b) == 0 || (!bytes.Contains(b, []byte(`"type":"user"`)) && !bytes.Contains(b, []byte(`"type":"assistant"`))) {
+	if len(b) == 0 || (!bytes.Contains(b, []byte(`"type":"user"`)) && !bytes.Contains(b, []byte(`"type":"assistant"`)) && !bytes.Contains(b, []byte(`"queued_command"`))) {
 		return
 	}
 	var l line
@@ -216,29 +225,33 @@ func parse(c *Chunk, b []byte) {
 	}
 	add := func(k Kind, text string) {
 		if text = strings.TrimSpace(text); text != "" {
-			c.Items = append(c.Items, Item{At: l.Timestamp, Kind: k, Text: text})
+			c.Items = append(c.Items, Item{At: l.Timestamp, Kind: k, Text: text, Cwd: l.Cwd})
+		}
+	}
+	addPrompt := func(origin string, raw json.RawMessage) {
+		text := content(raw)
+		switch origin {
+		case "peer":
+			add(Peer, text)
+		case "human", "":
+			// 斜杠命令、钩子、系统提醒这类由 Claude Code 插进来的内容都以标签开头
+			if !strings.HasPrefix(text, "<") {
+				add(User, text)
+			}
 		}
 	}
 	switch l.Type {
+	case "attachment":
+		// Claude 干活途中收到的消息只存成附件，没有 user 类型的行
+		if a := l.Attachment; a.Type == "queued_command" && a.CommandMode == "prompt" {
+			addPrompt(a.Origin.Kind, a.Prompt)
+		}
 	case "user":
 		c.finish(l.Message.Content, l.Timestamp)
 		if l.IsCompact || (l.IsMeta && l.Origin.Kind != "peer") {
 			return
 		}
-		k := User
-		switch l.Origin.Kind {
-		case "peer":
-			k = Peer
-		case "human", "":
-		default:
-			return
-		}
-		text := content(l.Message.Content)
-		// 斜杠命令、钩子、系统提醒这类由 Claude Code 插进来的内容都以标签开头
-		if k == User && strings.HasPrefix(text, "<") {
-			return
-		}
-		add(k, text)
+		addPrompt(l.Origin.Kind, l.Message.Content)
 	case "assistant":
 		var blocks []block
 		if json.Unmarshal(l.Message.Content, &blocks) != nil {

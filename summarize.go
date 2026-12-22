@@ -209,7 +209,8 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 		if err != nil {
 			return err
 		}
-		if err := s.chunk(ctx, cfg, path, chunk); err != nil {
+		root, done, err := s.chunk(ctx, cfg, path, chunk)
+		if err != nil {
 			return err
 		}
 		delete(s.retry, path)
@@ -228,6 +229,10 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 			if err := s.keepRuns(path, keep); err != nil {
 				return err
 			}
+		}
+		// 要再问一次模型，放在读取位置存好之后：中途服务停了，任务已经写进去的这一段不会再整理一遍
+		if err := s.linkFeedback(ctx, cfg, root, done); err != nil {
+			log.Printf("summarize %s: link feedback: %v", chunk.Session, err)
 		}
 	}
 	return nil
@@ -258,24 +263,25 @@ func (s *summarizer) keepRuns(path string, runs []transcript.Run) error {
 	return s.e.st.SetMeta(metaRuns+path, string(b))
 }
 
-func (s *summarizer) chunk(ctx context.Context, cfg config.Config, path string, c transcript.Chunk) error {
-	if c.Headless || c.Cwd == "" || c.Session == "" || !c.Meaningful() || s.skip(c.Cwd) {
-		return nil
+func (s *summarizer) chunk(ctx context.Context, cfg config.Config, path string, c transcript.Chunk) (string, []applied, error) {
+	if c.Headless || c.Session == "" {
+		return "", nil, nil
 	}
-	if dir, _ := paths.ProjectRoot(c.Cwd); cfg.Excluded(dir) {
-		return nil
+	root, err := s.visible(cfg, path, &c)
+	if err != nil || root == "" {
+		return "", nil, err
 	}
-	root, err := sessionProject(path, c.Cwd)
+	all, err := s.e.st.Tasks("")
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	if cfg.Excluded(root) || s.skip(root) {
-		return nil
-	}
-	tasks, err := s.e.st.Tasks(root)
+	mine, err := s.e.st.SessionTaskIDs(c.Session)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
+	tasks := slices.DeleteFunc(all, func(t store.Task) bool {
+		return t.Project != root && (!mine[t.ID] || cfg.Excluded(t.Project) || s.skip(t.Project))
+	})
 	cutoff := s.e.st.Now().Add(-recentDone).Unix()
 	tasks = slices.DeleteFunc(tasks, func(t store.Task) bool {
 		return t.Status == store.Cancelled || (t.Status == store.Done && t.DoneAt < cutoff)
@@ -283,27 +289,54 @@ func (s *summarizer) chunk(ctx context.Context, cfg config.Config, path string, 
 	commits := recentCommits(cfg, c, root)
 	awaiting, err := s.awaiting(cfg, c.Session)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	prompt, err := s.prompt(cfg, c, root, tasks, commits, awaiting)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	var res summary
 	if err := askModel(ctx, s.run, cfg.SummarizeModel(), summarizeSystem, prompt, summarySchema, &res); err != nil {
-		return fmt.Errorf("summary: %w", err)
+		return "", nil, fmt.Errorf("summary: %w", err)
 	}
 	s.scrubMoney(ctx, cfg, "summarize "+c.Session, res.Ops)
 	at := c.Items[len(c.Items)-1].At.Unix()
 	if at > s.e.st.Now().Unix() {
 		at = 0
 	}
-	done := s.apply(cfg, "summarize "+c.Session, c.Session, root, tasks, commits, at, res.Ops, awaiting)
-	// 任务已经写进去了，挂反馈失败也不能让这段对话按整理失败重来，那样进展会再记一遍
-	if err := s.linkFeedback(ctx, cfg, root, done); err != nil {
-		log.Printf("summarize %s: link feedback: %v", c.Session, err)
+	return root, s.apply(cfg, "summarize "+c.Session, c.Session, root, tasks, commits, at, res.Ops, awaiting), nil
+}
+
+// 一段里可能换过目录，临时目录里的跟着前后的项目走，不单独算。
+func (s *summarizer) visible(cfg config.Config, path string, c *transcript.Chunk) (string, error) {
+	projects := map[string]string{}
+	var items []transcript.Item
+	root := ""
+	for _, it := range c.Items {
+		if it.Cwd == "" || s.skip(it.Cwd) {
+			items = append(items, it)
+			continue
+		}
+		p, ok := projects[it.Cwd]
+		if !ok {
+			dir, _ := paths.ProjectRoot(it.Cwd)
+			var err error
+			if p, err = sessionProject(path, it.Cwd); err != nil {
+				return "", err
+			}
+			if cfg.Excluded(dir) || cfg.Excluded(p) || s.skip(p) {
+				p = ""
+			}
+			projects[it.Cwd] = p
+		}
+		if p == "" {
+			continue
+		}
+		items = append(items, it)
+		root, c.Cwd = p, it.Cwd
 	}
-	return nil
+	c.Items = items
+	return root, nil
 }
 
 // linkFeedback 把还没挂任务的反馈挂到这段对话登记的任务上。反馈原文是看页面的人写的，不放进整理任务的那次调用：
@@ -417,12 +450,28 @@ type commit struct {
 // 再加上跟会话所在项目放在同一个目录下、在 git 命令运行期间有新提交的仓库。隐藏的项目不算。
 func recentCommits(cfg config.Config, c transcript.Chunk, root string) []commit {
 	roots := []string{root}
-	for _, it := range c.Items {
-		if it.Kind != transcript.Edit {
-			continue
+	// ProjectRoot 把附加工作目录算作主仓库，那里的分支要在它自己的目录里才查得到
+	trees := map[string]string{}
+	addTree := func(dir, r string) {
+		if top, err := activity.Git(dir, "rev-parse", "--show-toplevel"); err == nil && paths.Clean(top) != paths.Clean(r) {
+			trees[top] = r
 		}
-		if r, inGit := paths.ProjectRoot(filepath.Dir(it.Text)); inGit && !slices.Contains(roots, r) && !cfg.Excluded(r) {
-			roots = append(roots, r)
+	}
+	dirs := map[string]bool{}
+	for _, it := range c.Items {
+		if it.Cwd != "" {
+			dirs[it.Cwd] = true
+		}
+		if it.Kind == transcript.Edit {
+			dirs[filepath.Dir(it.Text)] = true
+			if r, inGit := paths.ProjectRoot(filepath.Dir(it.Text)); inGit && !slices.Contains(roots, r) && !cfg.Excluded(r) {
+				roots = append(roots, r)
+			}
+		}
+	}
+	for d := range dirs {
+		if r, inGit := paths.ProjectRoot(d); inGit && slices.Contains(roots, r) {
+			addTree(d, r)
 		}
 	}
 	since := c.Start().Add(-10 * time.Minute)
@@ -434,6 +483,14 @@ func recentCommits(cfg config.Config, c transcript.Chunk, root string) []commit 
 	var out []commit
 	for _, r := range roots {
 		out = append(out, gitCommits(r, since, 0)...)
+	}
+	for dir, r := range trees {
+		for _, cm := range gitCommits(dir, since, 0) {
+			if !slices.ContainsFunc(out, func(x commit) bool { return x.Root == r && x.Short == cm.Short }) {
+				cm.Root = r
+				out = append(out, cm)
+			}
+		}
 	}
 	return append(out, commandCommits(cfg, c, root, roots)...)
 }
@@ -607,6 +664,11 @@ func (s *summarizer) prompt(cfg config.Config, c transcript.Chunk, root string, 
 	var b strings.Builder
 	writeHeader(&b, cfg, root, s.e.st.Now())
 	fmt.Fprintf(&b, "这个项目现有的任务（this_session 为 true 的是这个会话以前登记、更新过的；auto_done 为 true 的在等推送、构建，由程序自动完成）：\n%s\n\n", tj)
+	for _, t := range tasks {
+		if t.Project != root {
+			fmt.Fprintf(&b, "#%d 是这个会话在另一个项目「%s」里登记的。\n", t.ID, cfg.Name(t.Project))
+		}
+	}
 	if len(awaiting) > 0 {
 		b.WriteString("各项目里受阻、在等别处的任务（wait_note 是在等什么）：\n")
 		for _, t := range awaiting {
@@ -851,7 +913,7 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 			zero, empty := int64(0), ""
 			p.WaitTask, p.WaitNote = &zero, &empty
 		}
-		if o.WaitTask != 0 && o.WaitTask != o.ID && slices.ContainsFunc(tasks, func(t store.Task) bool { return t.ID == o.WaitTask }) {
+		if o.WaitTask != 0 && o.WaitTask != o.ID && slices.ContainsFunc(tasks, func(t store.Task) bool { return t.ID == o.WaitTask && t.Project == root }) {
 			p.WaitTask = &o.WaitTask
 		}
 		if o.WaitNote != "" {
@@ -880,7 +942,7 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 			p.Status = &status
 		}
 		// tasks 是整理前的样子，同一批里前面的 op 可能刚把那条标完成，状态要看库里现在的；在等推送、上线后自动完成的也算做完了
-		if o.Follows != 0 && slices.ContainsFunc(tasks, func(t store.Task) bool { return t.ID == o.Follows }) {
+		if o.Follows != 0 && slices.ContainsFunc(tasks, func(t store.Task) bool { return t.ID == o.Follows && t.Project == root }) {
 			if f, err := s.e.st.Task(o.Follows); err == nil && (f.Status == store.Done || f.AutoDone) {
 				p.Follows = &o.Follows
 			}
