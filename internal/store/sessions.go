@@ -227,3 +227,20 @@ func (s *Store) PrivateSessions() ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) SessionTaskIDs(session string) (map[int64]bool, error) {
+	rows, err := s.db.Query(`SELECT task_id FROM task_sessions WHERE session = ?`, session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}

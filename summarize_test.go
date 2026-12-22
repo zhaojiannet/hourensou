@@ -937,3 +937,23 @@ func TestReviewKeepsPrivateTasksOutOfPublicPrompt(t *testing.T) {
 		t.Fatalf("两次复查应各改各的任务: %d %d", a.Progress, b.Progress)
 	}
 }
+
+func TestTaskStaysOwnedBySessionAfterAnotherSessionUpdatesIt(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	done := store.Done
+	id, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("设置可订品牌"), Status: &done, At: e.st.Now().Add(-time.Hour).Unix()})
+	e.st.UpdateTask(id, "deploy", store.Patch{Log: "已部署"})
+	before, _ := e.st.Task(id)
+	s, prompts := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"status":"done","log":"折扣率核对无误"}]}`, id), nil
+	})
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "折扣率准确吗", "claude:准确")
+	s.tick(context.Background())
+	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], `"this_session": true`) {
+		t.Fatalf("别的会话更新过以后，仍应算这个会话做过的任务: %v", *prompts)
+	}
+	if after, _ := e.st.Task(id); after.DoneAt <= before.DoneAt {
+		t.Fatalf("接着做的，完成时间应挪到这次: %d -> %d", before.DoneAt, after.DoneAt)
+	}
+}

@@ -380,8 +380,12 @@ func (s *summarizer) awaiting(cfg config.Config, session string) ([]store.Task, 
 	if err != nil {
 		return nil, err
 	}
+	mine, err := s.e.st.SessionTaskIDs(session)
+	if err != nil {
+		return nil, err
+	}
 	return slices.DeleteFunc(all, func(t store.Task) bool {
-		return t.Status != store.Doing || t.WaitTask != 0 || t.WaitNote == "" || t.LastSession == session || t.Private ||
+		return t.Status != store.Doing || t.WaitTask != 0 || t.WaitNote == "" || mine[t.ID] || t.Private ||
 			cfg.Excluded(t.Project) || s.skip(t.Project)
 	}), nil
 }
@@ -518,10 +522,14 @@ func (s *summarizer) taskViews(tasks []store.Task, session string, logs int) (st
 	if err != nil {
 		return "", err
 	}
+	mine, err := s.e.st.SessionTaskIDs(session)
+	if err != nil {
+		return "", err
+	}
 	views := make([]taskView, 0, len(tasks))
 	for _, t := range tasks {
 		v := taskView{ID: t.ID, Title: t.Title, Status: string(t.Status), Stage: string(t.Stage), Progress: t.Progress, WaitNote: t.WaitNote,
-			WaitTask: t.WaitTask, Todo: t.Todo, Start: t.PlanStart, Due: t.Due, ThisSession: session != "" && t.LastSession == session,
+			WaitTask: t.WaitTask, Todo: t.Todo, Start: t.PlanStart, Due: t.Due, ThisSession: mine[t.ID],
 			Auto: t.AutoDone, Updated: time.Unix(t.UpdatedAt, 0).Local().Format(transcript.Stamp)}
 		for _, c := range checks[t.ID] {
 			v.Checks = append(v.Checks, checkView{Kind: c.Kind, Result: c.Result, Note: c.Note})
@@ -617,11 +625,13 @@ const summarizeSystem = `你替一位开发者维护一个给别人看的工作�
 
 什么算一个任务：用户要求做的一件事（新功能、改进、修问题、排查、调研、部署、数据处理等），看进度的人会关心它的进展。闲聊、纯问答、问 Claude 怎么用、确认一个小事实这类不建任务。用户说先记下、以后做的也要登记。
 
-一个会话基本只办一件事，看板上就是一条任务。这个会话已经有任务（this_session 为 true）时，这段对话里做的事都记进那一条的 log：调研、讲清楚现状、梳理差异、出对照表、查数据、定规则和方案、做预览、改代码、上线，都是这件事的进展，不另建任务。那条的标题只写了其中一步（比如「梳理……的差异」「调研……的做法」「……规则定稿」）时，给 title 改成需求本身。那条还没完成时，只有用户在这个会话里明确提出一件跟原来毫不相干的新需求（换了一个功能、换了项目）才另建。
-那条已经 done 的，保持 done，不改回 doing。完成以后对话里再做的事分两种：
+一个会话基本只办一件事，看板上就是一条任务。这个会话已经有任务（this_session 为 true）时，这段对话里做的事都记进那一条的 log：调研、讲清楚现状、梳理差异、出对照表、查数据、定规则和方案、做预览、改代码、上线，都是这件事的进展，不另建任务。那条的标题只写了其中一步（比如「梳理……的差异」「调研……的做法」「……规则定稿」）时，给 title 改成需求本身。那条还没完成时，只有用户在这个会话里明确提出一件跟原来毫不相干的新需求（换了一个功能、换了项目）才另建。this_session 为 true 的有几条时，记进这段对话正在谈的那一条。
+那条已经 done 的，保持 done，不改回 doing。完成以后对话里再做的事分三种：
 - 还在改刚做完的那件东西：调排版、改文案、改配色、修里面的问题、按用户反馈再调整，都记进那一条的 log，status 仍给 done，不另建。改多少轮都是这一条。
-- 开始了新的一步或另一件事：把做完的东西上线部署、核对线上数据、拿它去开账号或给别人用、做另一个功能，另建一条，标题写这件新的事，follows 填原来那条的任务号。
-分不清时看用户这次要的结果是不是还是那件东西本身：是就记进那一条，不是就另建。例外是那次 done 标早了、事情其实没做完：用户说还没做完，或者标 done 时只做完了中间一步（只查清了原因、只出了方案），对话接着做的还是这件事，这时改回 doing 继续记在那一条，不另建。
+- 核对、追问刚做完的事：问对不对、准不准、生效了没有、还有什么没做、部署后还要执行什么，或者看一眼线上的数据和页面，都记进那一条的 log，status 仍给 done，不另建。结果跟已有的记录一样就给空的 log。
+- 开始了新的一步或另一件事：把做完的东西上线部署、拿它去开账号或给别人用、核对时查出别的问题要动手改、做另一个功能，另建一条，标题写这件新的事，follows 填原来那条的任务号。
+顺着一个话题接连问的几个问题（先问现状，再问跟别人比怎么样，再问怎么改进）是一件事，只算一条：后面问的记进前面那一条，title 改成能概括这几问的说法；问到后来要出方案、要动手改的，改回 doing 接着记在那一条。
+分不清时看有没有新的事要做：只是看、问、核对，记进那一条；要动手做的不是那件东西本身，才另建。例外是那次 done 标早了、事情其实没做完：用户说还没做完，或者标 done 时只做完了中间一步（只查清了原因、只出了方案），对话接着做的还是这件事，这时改回 doing 继续记在那一条，不另建。
 这个会话还没有任务时，按用户在这个会话里最先提的需求建一条，标题写需求本身，不写当前正在做的那一步。
 会话以外的现有任务：对话接着做的是其中某一件（哪怕说法不同、修上一轮的问题、按用户反馈调整），就更新那一条，不要重复建；那一条已经 done 的，不管是不是在改那件东西，都另建一条，标题写这件新的事，follows 填那条的任务号。什么都不用改就返回空数组。
 别处在等的事：这段对话做的正是「各项目里受阻、在等别处的任务」里某几条在等的事（比如那边把需求交给了这个会话来实现），在登记这件事的那条 op 里给 awaited_by 填那几条的任务号，它们会改成等这件事完成。拿不准不给。
@@ -882,8 +892,12 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 		// 状态没变就不交给 holdUpdate：它会拿早已上线的提交重走一遍待部署，把完成的任务改回进行中。
 		// 接着改又有了没推送的提交时，advance 的 reopenUnpushed 会改成待推送
 		p.Status = nil
-		// 只认这个会话里完成的：别的会话、每天复查接着做已完成的任务，提示词让它另建
-		p.Redone = session != "" && cur.LastSession == session && o.Log != ""
+		// 只认这个会话做过的：别的会话、每天复查接着做已完成的任务，提示词让它另建
+		mine, err := s.e.st.SessionTaskIDs(session)
+		if err != nil {
+			return 0, err
+		}
+		p.Redone = mine[cur.ID] && o.Log != ""
 	}
 	if _, err := s.e.holdUpdate(*cur, &p); err != nil {
 		return 0, err
