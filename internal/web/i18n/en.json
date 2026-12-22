@@ -323,6 +323,7 @@
     "edit_f_progress": "Progress",
     "edit_f_wait": "Blocked: waiting on",
     "edit_f_wait_hint": "Fill in when you can't move on without someone or something else; leave empty if not blocked.",
+    "edit_f_unwait": "Stop waiting on “{x}”",
     "edit_f_todo": "To do: your next step",
     "edit_f_todo_hint": "Fill in when the next step is yours, such as deploying or confirming; leave empty if there is none.",
     "edit_f_start": "Planned start",

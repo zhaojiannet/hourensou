@@ -631,6 +631,8 @@ type editPage struct {
 	Progress         int
 	Private          bool
 	Statuses, Stages []opt
+	WaitTask         string
+	Unwait           bool
 	Was              map[string]string
 }
 
@@ -644,6 +646,13 @@ func (s *Server) editForm(l *Lang, cfg config.Config, t store.Task) (*editPage, 
 	f.setStage(l, t.Stage)
 	f.Was = map[string]string{"title": t.Title, "source": t.Source, "status": string(t.Status), "stage": stageValue(t.Stage), "progress": strconv.Itoa(t.Progress),
 		"wait": t.WaitNote, "todo": t.Todo, "start": t.PlanStart, "due": t.Due, "private": onOff(t.Private)}
+	if t.WaitTask != 0 {
+		target, err := s.st.Task(t.WaitTask)
+		if err != nil {
+			return nil, err
+		}
+		f.WaitTask = "#" + strconv.FormatInt(target.ID, 10) + " " + target.Title
+	}
 	labels, err := s.st.Labels()
 	if err != nil {
 		return nil, err
@@ -732,6 +741,7 @@ func (s *Server) editTask(w http.ResponseWriter, r *http.Request, l *Lang) {
 		}
 		e.Title, e.WaitNote, e.Todo, e.Start, e.Due, e.Note = f.Get("title"), f.Get("wait"), f.Get("todo"), f.Get("start"), f.Get("due"), f.Get("note")
 		e.Private, e.Error = f.Get("private") == "on", msg
+		e.Unwait = f.Get("unwait") == "on"
 		e.setSources(formSources(f))
 		for k := range e.Was {
 			if f.Has("was_" + k) {
@@ -790,6 +800,10 @@ func (s *Server) editTask(w http.ResponseWriter, r *http.Request, l *Lang) {
 	}
 	if v := strings.TrimSpace(f.Get("wait")); st == store.Doing && changed("wait", v, t.WaitNote) {
 		p.WaitNote = &v
+	}
+	if f.Get("unwait") == "on" && st == store.Doing {
+		none := int64(0)
+		p.WaitTask = &none
 	}
 	if v := strings.TrimSpace(f.Get("todo")); st == store.Doing && changed("todo", v, t.Todo) {
 		p.Todo = &v
