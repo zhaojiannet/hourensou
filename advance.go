@@ -115,7 +115,7 @@ func byRoot(commits []store.CommitRef) (roots []string, shas map[string][]string
 
 // holdUpdate 是改现有任务时的 holdDone：任务已经记下的提交加上这次的一起看
 func (e *env) holdUpdate(t store.Task, p *store.Patch) (string, error) {
-	if p.Status == nil || *p.Status != store.Done {
+	if p.Status == nil || *p.Status != store.Done || t.Status == store.Done {
 		return "", nil
 	}
 	old, err := e.st.CommitRefs(t.ID)
@@ -161,6 +161,7 @@ func (e *env) holdDone(commits []store.CommitRef, p *store.Patch) string {
 // advance 把在等推送、部署的任务往前推：推送了、构建成功了就自动改成完成。页面服务每分钟跑一次。
 func advance(st *store.Store, col *activity.Collector) {
 	reopenUnpushed(st)
+	reopenFailed(st, col)
 	leaveCommitStage(st)
 	tasks, err := st.AutoTasks()
 	if err != nil {
@@ -188,10 +189,18 @@ func leaveCommitStage(st *store.Store) {
 		if err != nil || len(commits) == 0 {
 			continue
 		}
-		if un, err := unpushedOf(st, commits); err != nil || len(un) > 0 {
+		next, undone := followRewritten(commits)
+		if len(undone) > 0 {
 			continue
 		}
-		roots, _ := byRoot(commits)
+		if un, err := unpushedOf(st, next); err != nil || len(un) > 0 {
+			continue
+		}
+		if err := saveRewritten(st, t.ID, commits, next); err != nil {
+			log.Printf("task #%d: %v", t.ID, err)
+			continue
+		}
+		roots, _ := byRoot(next)
 		if !slices.Contains(roots, t.Project) {
 			roots = append(roots, t.Project)
 		}
@@ -238,6 +247,53 @@ func reopenUnpushed(st *store.Store) {
 			log.Printf("task #%d: %v", t.ID, err)
 		}
 	}
+}
+
+func reopenFailed(st *store.Store, col *activity.Collector) {
+	tasks, err := st.Tasks("")
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	since := store.DoneSince(st.Now())
+	for _, t := range tasks {
+		if t.Status != store.Done || t.DoneAt < since || t.UpdatedBy == store.ByManual {
+			continue
+		}
+		commits, err := st.CommitRefs(t.ID)
+		if err != nil || len(commits) == 0 {
+			continue
+		}
+		roots, shas := byRoot(commits)
+		if !slices.ContainsFunc(roots, func(r string) bool { return buildBroken(col, r, shas[r]) }) {
+			continue
+		}
+		doing, stage, auto := store.Doing, store.Failed, true
+		if err := st.UpdateTask(t.ID, "", store.Patch{Status: &doing, Stage: &stage, AutoDone: &auto, Log: "接着改的提交构建失败"}); err != nil {
+			log.Printf("task #%d: %v", t.ID, err)
+		}
+	}
+}
+
+func buildBroken(col *activity.Collector, root string, shas []string) bool {
+	p, ok := col.Get(root)
+	if !ok || !p.BuildsOK {
+		return false
+	}
+	var last, good activity.Build
+	for _, b := range p.Builds {
+		if b.Commit == "" || b.Outcome != activity.BuildSuccess && b.Outcome != activity.BuildFail {
+			continue
+		}
+		if b.At.After(last.At) {
+			last = b
+		}
+		if b.OK() && b.At.After(good.At) {
+			good = b
+		}
+	}
+	return last.Outcome == activity.BuildFail && containsAll(root, shas, last.Commit) &&
+		(good.Commit == "" || !containsAll(root, shas, good.Commit))
 }
 
 func advanceTask(st *store.Store, col *activity.Collector, t store.Task) error {

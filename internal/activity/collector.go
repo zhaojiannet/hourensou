@@ -2,8 +2,10 @@ package activity
 
 import (
 	"context"
+	"errors"
 	"log"
 	"maps"
+	"os/exec"
 	"slices"
 	"sync"
 	"time"
@@ -76,6 +78,12 @@ func (c *Collector) Repos() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func (c *Collector) SeedWorkers(m map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.workers = m
 }
 
 // Worker 返回项目对应的 Worker tag，项目没连 Workers Builds 时返回空。
@@ -185,7 +193,10 @@ func (c *Collector) refreshWorkers(ctx context.Context) map[string]string {
 			log.Print(err)
 		}
 		c.cfErr = err.Error()
-		return workers
+		if errors.Is(err, exec.ErrNotFound) {
+			c.workers = map[string]string{}
+		}
+		return c.workers
 	}
 	c.workers, c.workersAt, c.cfErr = w, time.Now(), ""
 	return w

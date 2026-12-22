@@ -56,6 +56,9 @@ func cmdServe(args []string) error {
 		return err
 	}
 	col := &activity.Collector{GH: activity.RunGH, CF: &activity.Cloudflare{Run: activity.RunCF}, Archive: archive{e.st}}
+	if w := loadWorkers(e.dataDir); len(w) > 0 {
+		col.SeedWorkers(w)
+	}
 	srv.Activity = col
 	pidFile := paths.ServePID(e.dataDir)
 	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
@@ -187,8 +190,10 @@ func refreshActivity(ctx context.Context, e *env, col *activity.Collector) {
 	slices.Sort(roots)
 	roots = slices.DeleteFunc(slices.Compact(roots), cfg.Excluded)
 	col.Refresh(ctx, roots, web.Monday(time.Now()))
-	if err := saveWorkers(e.dataDir, col.Workers()); err != nil {
-		log.Print(err)
+	if w := col.Workers(); w != nil {
+		if err := saveWorkers(e.dataDir, w); err != nil {
+			log.Print(err)
+		}
 	}
 }
 

@@ -31,7 +31,8 @@ func RunCF(ctx context.Context, args ...string) ([]byte, error) {
 
 // Cloudflare 读 Workers Builds 的构建记录。
 type Cloudflare struct {
-	Run CF
+	Run      CF
+	branches map[string]string
 }
 
 type Build struct {
@@ -82,7 +83,7 @@ const workersPerPage = 100
 
 // Workers 返回「owner/repo」到 Worker tag 的对应：按每个 Worker 构建设置里连着的 GitHub 仓库对上，不用手工配置。
 func (c *Cloudflare) Workers(ctx context.Context) (map[string]string, error) {
-	out := map[string]string{}
+	out, branches := map[string]string{}, map[string]string{}
 	for page := 1; ; page++ {
 		// id 就是构建接口用的 Worker tag
 		var workers []struct {
@@ -97,6 +98,7 @@ func (c *Cloudflare) Workers(ctx context.Context) (map[string]string, error) {
 					ProviderType string `json:"provider_type"`
 					Owner        string `json:"provider_account_name"`
 					Name         string `json:"repo_name"`
+					Branch       string `json:"branch"`
 				} `json:"git_repository"`
 			}
 			// 没连仓库的 Worker 回 404（[12040] No build configuration…），跳过；别的错交给调用方，留着上一次的结果
@@ -108,9 +110,11 @@ func (c *Cloudflare) Workers(ctx context.Context) (map[string]string, error) {
 			}
 			if r := cfg.Repo; r.ProviderType == "github" && r.Owner != "" && r.Name != "" {
 				out[strings.ToLower(r.Owner+"/"+r.Name)] = w.ID
+				branches[w.ID] = r.Branch
 			}
 		}
 		if len(workers) < workersPerPage {
+			c.branches = branches
 			return out, nil
 		}
 	}
@@ -119,7 +123,6 @@ func (c *Cloudflare) Workers(ctx context.Context) (map[string]string, error) {
 // Cloudflare 只保留 90 天的构建记录，每页 50 条；补全历史时翻到这个页数为止
 const buildPages = 10
 
-// Builds 取最近的构建，新的在前。all 为假时只取第一页。
 func (c *Cloudflare) Builds(ctx context.Context, tag string, all bool) ([]Build, error) {
 	pages := 1
 	if all {
@@ -133,6 +136,7 @@ func (c *Cloudflare) Builds(ctx context.Context, tag string, all bool) ([]Build,
 			Outcome   string `json:"build_outcome"`
 			Meta      struct {
 				Commit string `json:"commit_hash"`
+				Branch string `json:"branch"`
 			} `json:"build_trigger_metadata"`
 		}
 		if err := c.json(ctx, &builds, "builds", "list", "--worker", tag, "--page", strconv.Itoa(page), "--per-page", "50"); err != nil {
@@ -140,7 +144,8 @@ func (c *Cloudflare) Builds(ctx context.Context, tag string, all bool) ([]Build,
 		}
 		for _, b := range builds {
 			at, err := time.Parse(time.RFC3339, b.CreatedOn)
-			if err != nil {
+			live := c.branches[tag]
+			if err != nil || live != "" && b.Meta.Branch != "" && b.Meta.Branch != live {
 				continue
 			}
 			id := b.UUID
