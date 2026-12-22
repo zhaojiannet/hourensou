@@ -72,6 +72,25 @@ func (s *summarizer) review(ctx context.Context, cfg config.Config, root string)
 		return err
 	}
 	tasks = slices.DeleteFunc(tasks, func(t store.Task) bool { return t.Status == store.Done || t.Status == store.Cancelled })
+	var public, private []store.Task
+	for _, t := range tasks {
+		if t.Private {
+			private = append(private, t)
+		} else {
+			public = append(public, t)
+		}
+	}
+	hidden, err := s.e.st.PrivateSessions()
+	if err != nil {
+		return err
+	}
+	if err := s.reviewTasks(ctx, cfg, root, public, hidden); err != nil {
+		return err
+	}
+	return s.reviewTasks(ctx, cfg, root, private, nil)
+}
+
+func (s *summarizer) reviewTasks(ctx context.Context, cfg config.Config, root string, tasks []store.Task, skipSessions []string) error {
 	if len(tasks) == 0 {
 		return nil
 	}
@@ -81,6 +100,7 @@ func (s *summarizer) review(ctx context.Context, cfg config.Config, root string)
 	if err != nil {
 		return err
 	}
+	records = slices.DeleteFunc(records, func(r store.Record) bool { return slices.Contains(skipSessions, r.Session) })
 	tj, err := s.taskViews(tasks, "", 5)
 	if err != nil {
 		return err
@@ -99,7 +119,8 @@ func (s *summarizer) review(ctx context.Context, cfg config.Config, root string)
 		return err
 	}
 	replies = slices.DeleteFunc(replies, func(r store.SessionReplies) bool {
-		return len(r.Replies) == 0 || cfg.Excluded(r.Project) || s.skip(r.Project)
+		mine := slices.ContainsFunc(tasks, func(t store.Task) bool { return slices.Contains(r.Tasks, t.ID) })
+		return !mine || len(r.Replies) == 0 || slices.Contains(skipSessions, r.Session) || cfg.Excluded(r.Project) || s.skip(r.Project)
 	})
 	b.WriteString("每条没完成的任务所在会话的最后几轮回复，不管过了多久：\n")
 	b.WriteString(renderReplies(replies))

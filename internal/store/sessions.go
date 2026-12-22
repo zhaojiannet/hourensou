@@ -210,3 +210,20 @@ func (s *Store) lastReplies(session string, limit int) ([]Record, error) {
 	slices.Reverse(out)
 	return out, rows.Err()
 }
+
+func (s *Store) PrivateSessions() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT ts.session FROM task_sessions ts JOIN tasks t ON t.id = ts.task_id WHERE t.private = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

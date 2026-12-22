@@ -901,3 +901,39 @@ func TestTodoClearedWhenDoneByUserOrTaskFinished(t *testing.T) {
 		t.Fatalf("任务完成时应清掉待办: %+v", tk)
 	}
 }
+
+func TestReviewKeepsPrivateTasksOutOfPublicPrompt(t *testing.T) {
+	e := testEnv(t)
+	root, other := t.TempDir(), t.TempDir()
+	doing, done, private := store.Doing, store.Done, true
+	now := time.Date(2026, 12, 22, config.DefaultReviewHour, 5, 0, 0, time.Local)
+	e.st.Now = func() time.Time { return now }
+	public, _ := e.st.AddTask(root, "open", store.Patch{Title: ptrS("公开的页面"), Status: &doing})
+	e.st.UpdateTask(public, "mixed", store.Patch{Log: "接着做"})
+	e.st.UpdateTask(public, "elsewhere", store.Patch{Log: "再接着做"})
+	hidden, _ := e.st.AddTask(root, "mixed", store.Patch{Title: ptrS("保密的合同"), Status: &doing, Private: &private})
+	e.st.AddTask(other, "elsewhere", store.Patch{Title: ptrS("保密的旧事"), Status: &done, Private: &private})
+	e.st.RecordReply("open", root, "页面做到一半")
+	e.st.RecordReply("mixed", root, "保密的合同谈到一半")
+	e.st.RecordReply("elsewhere", other, "保密的旧事办完了")
+
+	s, prompts := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"progress":50,"log":""},{"action":"update","id":%d,"progress":60,"log":""}]}`, public, hidden), nil
+	})
+	delete(s.retry, metaReview)
+	s.tick(context.Background())
+	if len(*prompts) != 2 {
+		t.Fatalf("公开的和不公开的应分两次复查，实际 %d 次", len(*prompts))
+	}
+	if p := (*prompts)[0]; !strings.Contains(p, "页面做到一半") || strings.Contains(p, "保密") {
+		t.Fatalf("复查公开任务时不能带上不公开任务和做过它的会话: %s", p)
+	}
+	if p := (*prompts)[1]; !strings.Contains(p, "保密的合同谈到一半") || strings.Contains(p, "公开的页面") {
+		t.Fatalf("不公开的任务应单独复查: %s", p)
+	}
+	a, _ := e.st.Task(public)
+	b, _ := e.st.Task(hidden)
+	if a.Progress != 50 || b.Progress != 60 {
+		t.Fatalf("两次复查应各改各的任务: %d %d", a.Progress, b.Progress)
+	}
+}
