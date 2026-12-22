@@ -21,6 +21,14 @@ func (s *Store) RegisterProc(pid int, started, session, project string) error {
 		return err
 	}
 	defer tx.Rollback()
+	// 同一个进程换了会话（/clear、/resume），原来的会话再也没有进程可查，记下来等收尾
+	if _, err := tx.Exec(`INSERT INTO meta (key, value) SELECT ? || session, '' FROM claude_procs WHERE pid = ? AND session != ?
+ON CONFLICT (key) DO NOTHING`, metaClose, pid, session); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM meta WHERE key = ?`, metaClose+session); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO claude_procs (pid, started, session, project) VALUES (?, ?, ?, ?)
 ON CONFLICT (pid) DO UPDATE SET started = excluded.started, session = excluded.session, project = excluded.project`,
 		pid, started, session, project); err != nil {
@@ -53,8 +61,53 @@ func (s *Store) Procs() ([]Proc, error) {
 
 // ForgetSession 删掉会话的进程登记：会话关了、收尾整理过，不用再看它的进程还在不在。
 func (s *Store) ForgetSession(session string) error {
+	if err := s.CancelClose(session); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`DELETE FROM claude_procs WHERE session = ?`, session)
 	return err
+}
+
+func (s *Store) ForgetProc(pid int) error {
+	_, err := s.db.Exec(`DELETE FROM claude_procs WHERE pid = ?`, pid)
+	return err
+}
+
+func (s *Store) SessionProject(session string) (string, error) {
+	var p string
+	err := s.db.QueryRow(`SELECT project FROM sessions WHERE id = ?`, session).Scan(&p)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return p, err
+}
+
+const metaClose = "close "
+
+func (s *Store) QueueClose(session string) error {
+	return s.SetMeta(metaClose+session, "")
+}
+
+func (s *Store) CancelClose(session string) error {
+	_, err := s.db.Exec(`DELETE FROM meta WHERE key = ?`, metaClose+session)
+	return err
+}
+
+func (s *Store) QueuedCloses() ([]string, error) {
+	rows, err := s.db.Query(`SELECT substr(key, ?) FROM meta WHERE key LIKE ? ORDER BY key`, len(metaClose)+1, metaClose+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ProcByPID(pid int) (Proc, bool, error) {
@@ -186,14 +239,14 @@ WHERE t.project = ? AND t.status NOT IN ('done', 'cancelled') ORDER BY ts.sessio
 		return nil, err
 	}
 	for i := range out {
-		if out[i].Replies, err = s.lastReplies(out[i].Session, limit); err != nil {
+		if out[i].Replies, err = s.LastReplies(out[i].Session, limit); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
-func (s *Store) lastReplies(session string, limit int) ([]Record, error) {
+func (s *Store) LastReplies(session string, limit int) ([]Record, error) {
 	rows, err := s.db.Query(`SELECT session, at, text FROM records WHERE session = ? AND text != '' ORDER BY id DESC LIMIT ?`, session, limit)
 	if err != nil {
 		return nil, err

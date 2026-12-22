@@ -35,14 +35,18 @@ type rater struct {
 	dir string
 	// countLines 定级前补算提交的改动行数，见 web.Server.CountLines
 	countLines func() error
+	retry      time.Time
 }
 
 func (r *rater) loop(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for {
-		if err := r.tick(ctx); err != nil {
-			log.Printf("rate: %v", err)
+		if now := time.Now(); !now.Before(r.retry) {
+			if err := r.tick(ctx); err != nil {
+				log.Printf("rate: %v", err)
+				r.retry = now.Add(summarizeRetry)
+			}
 		}
 		select {
 		case <-ctx.Done():

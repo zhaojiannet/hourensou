@@ -53,10 +53,9 @@ type summarizer struct {
 	// kick 让循环马上跑一轮，reviewNow 为真时这一轮不管钟点和今天复查过没有，都复查一遍
 	kick      chan struct{}
 	reviewNow atomic.Bool
-	// now 是钩子点名要马上整理的对话文件，下一轮不等空闲；ended 是其中会话已经关掉、整理完要收尾的
-	mu    sync.Mutex
-	now   map[string]bool
-	ended map[string]bool
+	mu        sync.Mutex
+	now       map[string]bool
+	reviewed  map[string]string
 	// alive 判断会话的 Claude 进程还在不在，测试里换掉
 	alive func(proc.Info) bool
 }
@@ -69,11 +68,13 @@ func (s *summarizer) Now(path string, delay time.Duration, end bool) {
 		return
 	}
 	time.AfterFunc(delay, func() {
+		if end {
+			if err := s.e.st.QueueClose(sessionOf(path)); err != nil {
+				log.Printf("close: %v", err)
+			}
+		}
 		s.mu.Lock()
 		s.now[filepath.Clean(path)] = true
-		if end {
-			s.ended[filepath.Clean(path)] = true
-		}
 		s.mu.Unlock()
 		select {
 		case s.kick <- struct{}{}:
@@ -82,13 +83,12 @@ func (s *summarizer) Now(path string, delay time.Duration, end bool) {
 	})
 }
 
-func (s *summarizer) takeNow(path string) (now, end bool) {
+func (s *summarizer) takeNow(path string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now, end = s.now[path], s.ended[path]
+	now := s.now[path]
 	delete(s.now, path)
-	delete(s.ended, path)
-	return now, end
+	return now
 }
 
 // ReviewNow 给设置页的「立刻复查」按钮用。
@@ -99,6 +99,8 @@ func (s *summarizer) ReviewNow() {
 	default:
 	}
 }
+
+func sessionOf(path string) string { return strings.TrimSuffix(filepath.Base(path), ".jsonl") }
 
 func projectsDir() (string, error) {
 	d, err := paths.ClaudeDir()
@@ -125,7 +127,7 @@ func newSummarizer(e *env) (*summarizer, error) {
 		}
 	}
 	return &summarizer{e: e, dir: dir, run: runClaude, skip: scratch, since: since, retry: map[string]time.Time{},
-		kick: make(chan struct{}, 1), now: map[string]bool{}, ended: map[string]bool{}, alive: proc.Alive}, nil
+		kick: make(chan struct{}, 1), now: map[string]bool{}, reviewed: map[string]string{}, alive: proc.Alive}, nil
 }
 
 func (s *summarizer) loop(ctx context.Context) {
@@ -158,22 +160,27 @@ func (s *summarizer) tick(ctx context.Context) {
 		s.reviewNow.Store(false)
 		return
 	}
+	ended, err := s.e.st.QueuedCloses()
+	if err != nil {
+		log.Printf("summarize: %v", err)
+		return
+	}
 	now := s.e.st.Now()
 	for _, path := range files {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.file(ctx, cfg, path, now); err != nil {
+		if err := s.file(ctx, cfg, path, now, slices.Contains(ended, sessionOf(path))); err != nil {
 			log.Printf("summarize %s: %v", filepath.Base(path), err)
 			s.retry[path] = now.Add(summarizeRetry)
 		}
 	}
-	s.closeDead(ctx, cfg)
+	s.closeEnded(ctx, cfg)
 	s.resolveWaits(ctx, cfg)
 	s.maybeReview(ctx, cfg)
 }
 
-func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, now time.Time) error {
+func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, now time.Time, end bool) error {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil
@@ -191,7 +198,7 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 			return s.e.st.SetTranscriptOffset(path, fi.Size())
 		}
 	}
-	asked, end := s.takeNow(path)
+	asked := s.takeNow(path)
 	idle := asked || end || now.Sub(fi.ModTime()) >= time.Duration(cfg.Idle())*time.Minute
 	if fi.Size() > off && idle && !now.Before(s.retry[path]) {
 		runs, err := s.keptRuns(path)
@@ -223,10 +230,7 @@ func (s *summarizer) file(ctx context.Context, cfg config.Config, path string, n
 			}
 		}
 	}
-	if !end {
-		return nil
-	}
-	return s.closeSession(ctx, cfg, strings.TrimSuffix(filepath.Base(path), ".jsonl"))
+	return nil
 }
 
 // metaRuns 加上对话文件的路径，存留给下一段的 git 命令：还没读到结果的，和已有结果但所在的段没整理的。

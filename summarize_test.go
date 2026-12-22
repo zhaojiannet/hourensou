@@ -25,7 +25,7 @@ func testSummarizer(t *testing.T, e *env, reply func(prompt string) (string, err
 	t.Helper()
 	var prompts []string
 	s := &summarizer{e: e, dir: t.TempDir(), since: e.st.Now().Add(-time.Hour), retry: map[string]time.Time{},
-		kick: make(chan struct{}, 1), now: map[string]bool{}, ended: map[string]bool{}, skip: func(string) bool { return false },
+		kick: make(chan struct{}, 1), now: map[string]bool{}, reviewed: map[string]string{}, skip: func(string) bool { return false },
 		alive: func(proc.Info) bool { return true },
 		run: func(_ context.Context, _, _, prompt, _ string) ([]byte, error) {
 			prompts = append(prompts, prompt)
@@ -686,7 +686,9 @@ func TestCloseOnSessionEnd(t *testing.T) {
 	s, prompts := testSummarizer(t, e, closeReply(a))
 	path := writeTranscript(t, s, "s1", root, e.st.Now().Add(-time.Minute), "做按地点分组")
 	os.Chtimes(path, e.st.Now(), e.st.Now()) // 刚说完就关，还没闲下来
-	s.now[path], s.ended[path] = true, true
+	s.now[path] = true
+	s.alive = func(proc.Info) bool { return false }
+	e.st.QueueClose("s1")
 	s.tick(context.Background())
 	if len(*prompts) != 2 || !strings.Contains((*prompts)[1], "下次接着做") {
 		t.Fatalf("先整理剩下的对话，再拿最后的回复收尾: %d 次 %v", len(*prompts), *prompts)
@@ -800,7 +802,7 @@ func TestSummarizeCommitsOfUnfinishedCommand(t *testing.T) {
 			f.WriteString(line + "\n")
 			f.Close()
 		}
-		if err := s.file(context.Background(), config.Config{}, path, time.Now().Add(time.Hour)); err != nil {
+		if err := s.file(context.Background(), config.Config{}, path, time.Now().Add(time.Hour), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -816,7 +818,8 @@ func TestSummarizeCommitsOfUnfinishedCommand(t *testing.T) {
 	writeTranscript(t, s, "s1", root, start.Add(2*time.Minute), "claude:都提交好了")
 	// 整理失败后的重试期里会话关掉，这段要等重试时再读
 	s.retry[path] = time.Now().Add(2 * time.Hour)
-	s.now[path], s.ended[path] = true, true
+	s.now[path] = true
+	e.st.QueueClose("s1")
 	read("")
 	delete(s.retry, path)
 	read("")

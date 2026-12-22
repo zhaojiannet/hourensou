@@ -31,7 +31,9 @@ func (s *summarizer) maybeReview(ctx context.Context, cfg config.Config) {
 	now := s.e.st.Now().Local()
 	today := now.Format("2006-01-02")
 	// 每天设定的钟点之后复查一次，赶在上班看进度页之前；服务没开着就等开了再补
-	if !s.reviewNow.Swap(false) {
+	if s.reviewNow.Swap(false) {
+		clear(s.reviewed)
+	} else {
 		if now.Hour() < cfg.Review() || now.Before(s.retry[metaReview]) {
 			return
 		}
@@ -52,10 +54,15 @@ func (s *summarizer) maybeReview(ctx context.Context, cfg config.Config) {
 		if cfg.Excluded(root) || s.skip(root) {
 			continue
 		}
+		if s.reviewed[root] == today {
+			continue
+		}
 		if err := s.review(ctx, cfg, root); err != nil {
 			log.Printf("review %s: %v", root, err)
 			failed = true
+			continue
 		}
+		s.reviewed[root] = today
 	}
 	if failed {
 		s.retry[metaReview] = now.Add(summarizeRetry)
@@ -95,7 +102,10 @@ func (s *summarizer) reviewTasks(ctx context.Context, cfg config.Config, root st
 		return nil
 	}
 	now := s.e.st.Now()
-	commits := gitCommits(root, now.Add(-reviewCommits), reviewMaxCommit)
+	commits, err := s.taskCommits(cfg, root, tasks, now.Add(-reviewCommits))
+	if err != nil {
+		return err
+	}
 	records, err := s.e.st.Records(root, now.Add(-reviewRecords).Unix())
 	if err != nil {
 		return err

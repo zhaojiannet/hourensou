@@ -16,34 +16,71 @@ import (
 )
 
 const (
-	// 收尾时看这个会话最近几天的回复、相关仓库最近几天的提交
-	closeRecords = 3 * 24 * time.Hour
+	closeReplies = 20
 	closeCommits = 3 * 24 * time.Hour
 	closeLimit   = 12000
 )
 
-// closeDead 给没跑 SessionEnd 钩子就没了的会话收尾（直接关掉终端窗口、进程被杀）。
 // 会话的对话记录还有没整理的内容时先等 file 整理完，下一轮再收尾。
-func (s *summarizer) closeDead(ctx context.Context, cfg config.Config) {
+func (s *summarizer) closeEnded(ctx context.Context, cfg config.Config) {
 	procs, err := s.e.st.Procs()
 	if err != nil {
 		log.Printf("close: %v", err)
 		return
 	}
+	sessions, err := s.e.st.QueuedCloses()
+	if err != nil {
+		log.Printf("close: %v", err)
+		return
+	}
+	alive := map[string]bool{}
+	var dead []store.Proc
 	for _, p := range procs {
-		if ctx.Err() != nil || s.alive(proc.Info{PID: p.PID, Started: p.Started}) {
+		if s.alive(proc.Info{PID: p.PID, Started: p.Started}) {
+			alive[p.Session] = true
 			continue
 		}
-		if path := s.transcriptOf(p.Session); path != "" {
+		dead = append(dead, p)
+		if !slices.Contains(sessions, p.Session) {
+			sessions = append(sessions, p.Session)
+		}
+	}
+	for _, p := range dead {
+		if alive[p.Session] {
+			if err := s.e.st.ForgetProc(p.PID); err != nil {
+				log.Printf("close %s: %v", p.Session, err)
+			}
+		}
+	}
+	now := s.e.st.Now()
+	for _, session := range sessions {
+		if ctx.Err() != nil {
+			return
+		}
+		// 钩子报来时进程可能还没退出，等进程没了再收尾；接着恢复的会话也走这里
+		if alive[session] {
+			if err := s.e.st.CancelClose(session); err != nil {
+				log.Printf("close %s: %v", session, err)
+			}
+			continue
+		}
+		key := "close " + session
+		if now.Before(s.retry[key]) {
+			continue
+		}
+		if path := s.transcriptOf(session); path != "" {
 			fi, err := os.Stat(path)
 			off, _, oerr := s.e.st.TranscriptOffset(path)
 			if err == nil && oerr == nil && fi.Size() > off {
 				continue
 			}
 		}
-		if err := s.closeSession(ctx, cfg, p.Session); err != nil {
-			log.Printf("close %s: %v", p.Session, err)
+		if err := s.closeSession(ctx, cfg, session); err != nil {
+			log.Printf("close %s: %v", session, err)
+			s.retry[key] = now.Add(summarizeRetry)
+			continue
 		}
+		delete(s.retry, key)
 	}
 }
 
@@ -69,13 +106,22 @@ func (s *summarizer) closeSession(ctx context.Context, cfg config.Config, sessio
 		}
 	}
 	now := s.e.st.Now()
+	records, err := s.e.st.LastReplies(session, closeReplies)
+	if err != nil {
+		return err
+	}
+	home, err := s.e.st.SessionProject(session)
+	if err != nil {
+		return err
+	}
+	if cfg.Excluded(home) || s.skip(home) {
+		records = nil
+	}
 	for root, ts := range byRoot {
-		records, err := s.e.st.Records(root, now.Add(-closeRecords).Unix())
+		commits, err := s.taskCommits(cfg, root, ts, now.Add(-closeCommits))
 		if err != nil {
 			return err
 		}
-		records = slices.DeleteFunc(records, func(r store.Record) bool { return r.Session != session })
-		commits := gitCommits(root, now.Add(-closeCommits), reviewMaxCommit)
 		tj, err := s.taskViews(ts, session, 5)
 		if err != nil {
 			return err
@@ -89,7 +135,7 @@ func (s *summarizer) closeSession(ctx context.Context, cfg config.Config, sessio
 		if err := s.writeCorrections(&b, cfg); err != nil {
 			return err
 		}
-		b.WriteString("这个会话每轮 Claude 的最后回复（较早的可能省略）：\n")
+		b.WriteString("这个会话最近几轮 Claude 的最后回复（较早的可能省略）：\n")
 		b.WriteString(renderRecords(records, closeLimit))
 		var res summary
 		if err := askModel(ctx, s.run, cfg.SummarizeModel(), closeSystem, b.String(), summarySchema, &res); err != nil {
@@ -102,6 +148,26 @@ func (s *summarizer) closeSession(ctx context.Context, cfg config.Config, sessio
 		s.apply(cfg, "close "+session, session, root, ts, commits, 0, ops, nil)
 	}
 	return s.e.st.ForgetSession(session)
+}
+
+func (s *summarizer) taskCommits(cfg config.Config, root string, tasks []store.Task, since time.Time) ([]commit, error) {
+	linked, err := s.e.st.CommitRoots()
+	if err != nil {
+		return nil, err
+	}
+	roots := []string{root}
+	for _, t := range tasks {
+		for _, r := range linked[t.ID] {
+			if !slices.Contains(roots, r) && !cfg.Excluded(r) {
+				roots = append(roots, r)
+			}
+		}
+	}
+	var out []commit
+	for _, r := range roots {
+		out = append(out, gitCommits(r, since, reviewMaxCommit)...)
+	}
+	return out, nil
 }
 
 const closeSystem = `你替一位开发者维护一个给别人看的工作进度看板。一个 Claude Code 会话刚关掉了。你会拿到这个会话里登记、更新过、还没完成的任务（带最近几条记录），这个会话每轮 Claude 的最后回复，以及最近几天相关仓库的提交。
