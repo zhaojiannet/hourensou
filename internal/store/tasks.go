@@ -329,6 +329,7 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 		t.CancelReason = trim(p.Reason)
 	}
 
+	was := t.Status
 	var logStatus Status
 	if p.Status != nil && *p.Status != t.Status {
 		ns := *p.Status
@@ -349,10 +350,13 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 			if t.StartedAt == 0 {
 				t.StartedAt = at
 			}
-			t.DoneAt = at
-			if p.Progress == nil {
-				t.Progress = 100
+			// 构建常在 Claude 答完之前就好了，完成不能记得比上一次改状态还早
+			var last int64
+			if err := tx.QueryRow(`SELECT COALESCE(MAX(at), 0) FROM task_logs WHERE task_id = ? AND status != ''`, t.ID).Scan(&last); err != nil {
+				return err
 			}
+			at = max(at, last)
+			t.DoneAt, t.Progress = at, 100
 		case Cancelled:
 			if t.CancelReason == "" {
 				return errors.New("status cancelled needs --reason TEXT")
@@ -381,6 +385,12 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 		t.AutoDone = *p.AutoDone
 	} else if p.Status != nil {
 		t.AutoDone = false
+	}
+	if p.Stage != nil && !p.Stage.program() && p.AutoDone == nil {
+		t.AutoDone = false
+	}
+	if was == Done && t.Status == Doing && !t.AutoDone && t.Progress == 100 && p.Progress == nil {
+		t.Progress = 90
 	}
 	// 程序设的阶段跟着 AutoDone 走：人改过状态、不再自动处理时，留着「待推送」之类就没人会改了
 	if !t.AutoDone && t.Stage.program() {

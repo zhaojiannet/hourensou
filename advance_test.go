@@ -132,6 +132,7 @@ func TestAutoDoneWithCloudflare(t *testing.T) {
 		}
 	}
 	refresh()
+	e.st.Now = func() time.Time { return time.Date(2026, 12, 1, 6, 40, 0, 0, time.UTC) }
 
 	id, msg := markDone(t, e, root, sha)
 	task, _ := e.st.Task(id)
