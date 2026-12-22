@@ -119,8 +119,6 @@ func (t *translator) todo(cfg config.Config, langs []string) ([]pending, error) 
 	return todo, nil
 }
 
-// sources 列出页面上别人能看到、要翻译的文字，新的在前，同样的文字只留一份：
-// 公开任务的标题、受阻说明和进展，最近的反馈和回复。不公开的任务、隐藏的项目（连同它的反馈）、已取消的不翻。
 // 来源多是人名带さん这类称呼，模型会把它译成「先生」，所以不翻，页面上一律显示原文。
 func (t *translator) sources(cfg config.Config) ([]pending, error) {
 	tasks, err := t.e.st.Tasks("")
@@ -143,6 +141,7 @@ func (t *translator) sources(cfg config.Config) ([]pending, error) {
 		}
 		add(task.Title, task.UpdatedAt)
 		add(task.WaitNote, task.UpdatedAt)
+		add(task.Todo, task.UpdatedAt)
 		logs, err := t.e.st.Logs(task.ID)
 		if err != nil {
 			return nil, err

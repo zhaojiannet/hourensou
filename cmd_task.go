@@ -19,12 +19,12 @@ func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 type patchFlags struct {
-	fs                                                              *flag.FlagSet
-	title, status, stage, due, start, wait, source, reason, log, on string
-	progress                                                        int
-	waitTask                                                        int64
-	noWait, private, public                                         bool
-	commits                                                         multiFlag
+	fs                                                                    *flag.FlagSet
+	title, status, stage, due, start, wait, todo, source, reason, log, on string
+	progress                                                              int
+	waitTask                                                              int64
+	noWait, private, public                                               bool
+	commits                                                               multiFlag
 }
 
 func newPatchFlags(name string) *patchFlags {
@@ -38,6 +38,7 @@ func newPatchFlags(name string) *patchFlags {
 	f.fs.StringVar(&f.start, "start", "", "")
 	f.fs.Int64Var(&f.waitTask, "wait-task", 0, "")
 	f.fs.StringVar(&f.wait, "wait", "", "")
+	f.fs.StringVar(&f.todo, "todo", "", "")
 	f.fs.BoolVar(&f.noWait, "no-wait", false, "")
 	f.fs.StringVar(&f.source, "source", "", "")
 	f.fs.BoolVar(&f.private, "private", false, "")
@@ -94,6 +95,9 @@ func (f *patchFlags) parse(args []string) (store.Patch, error) {
 	if f.noWait {
 		zero, empty := int64(0), ""
 		p.WaitTask, p.WaitNote = &zero, &empty
+	}
+	if set["todo"] {
+		p.Todo = &f.todo
 	}
 	if set["source"] {
 		p.Source = &f.source
@@ -292,6 +296,9 @@ func (e *env) show(w io.Writer, id int64) error {
 	}
 	if t.WaitNote != "" {
 		fmt.Fprintf(w, "blocked:   %s\n", t.WaitNote)
+	}
+	if t.Todo != "" {
+		fmt.Fprintf(w, "todo:      %s\n", t.Todo)
 	}
 	fmt.Fprintf(w, "start:     planned %s, actual %s\n", or(t.PlanStart), date(t.StartedAt))
 	fmt.Fprintf(w, "due:       %s (changed %d times, first %s)\n", or(t.Due), t.DueChanges, or(t.DueFirst))

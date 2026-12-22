@@ -854,3 +854,27 @@ func TestGitIgnoresProgramsInRepoConfig(t *testing.T) {
 		t.Fatal("查本地没有的提交时运行了仓库配置里的程序")
 	}
 }
+
+func TestTodoClearedWhenDoneByUserOrTaskFinished(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	doing, done := store.Doing, store.Done
+	id, _ := e.st.AddTask(root, "s0", store.Patch{Title: ptrS("上线核对"), Status: &doing, Todo: ptrS("部署后台服务")})
+	s, _ := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"todo_done":true,"log":"后台已部署"}]}`, id), nil
+	})
+	writeTranscript(t, s, "s1", root, e.st.Now().Add(-5*time.Minute), "部署好了")
+	s.tick(context.Background())
+	if tk, _ := e.st.Task(id); tk.Todo != "" || tk.Status != store.Doing {
+		t.Fatalf("做完了应清掉待办: %+v", tk)
+	}
+	if err := e.st.UpdateTask(id, "", store.Patch{Todo: ptrS("转告同事")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateTask(id, "", store.Patch{Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	if tk, _ := e.st.Task(id); tk.Todo != "" {
+		t.Fatalf("任务完成时应清掉待办: %+v", tk)
+	}
+}

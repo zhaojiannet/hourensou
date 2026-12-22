@@ -85,6 +85,7 @@ type Task struct {
 	// WaitTask、WaitNote 是受阻标记：进行中的任务在等别的任务、别人或外部，自己推进不了
 	WaitTask     int64
 	WaitNote     string
+	Todo         string
 	Source       string
 	Private      bool
 	CancelReason string
@@ -121,6 +122,7 @@ type Patch struct {
 	WaitTask  *int64
 	Follows   *int64
 	WaitNote  *string
+	Todo      *string
 	Source    *string
 	Private   *bool
 	Reason    *string
@@ -151,7 +153,7 @@ type Log struct {
 
 const taskCols = `id, project, title, status, stage, progress, COALESCE(wait_task, 0), wait_note, source,
 private, cancel_reason, plan_start, due, due_first, due_changes, started_at, done_at, last_session, created_at, updated_at, auto_done, updated_by,
-COALESCE(follows, 0)`
+COALESCE(follows, 0), todo`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -159,7 +161,7 @@ func scanTask(r scanner) (Task, error) {
 	var t Task
 	err := r.Scan(&t.ID, &t.Project, &t.Title, &t.Status, &t.Stage, &t.Progress, &t.WaitTask, &t.WaitNote, &t.Source,
 		&t.Private, &t.CancelReason, &t.PlanStart, &t.Due, &t.DueFirst, &t.DueChanges, &t.StartedAt, &t.DoneAt,
-		&t.LastSession, &t.CreatedAt, &t.UpdatedAt, &t.AutoDone, &t.UpdatedBy, &t.Follows)
+		&t.LastSession, &t.CreatedAt, &t.UpdatedAt, &t.AutoDone, &t.UpdatedBy, &t.Follows, &t.Todo)
 	return t, err
 }
 
@@ -311,6 +313,9 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 	if p.WaitNote != nil {
 		t.WaitNote = trim(p.WaitNote)
 	}
+	if p.Todo != nil {
+		t.Todo = trim(p.Todo)
+	}
 	if p.Stage != nil {
 		t.Stage = *p.Stage
 	}
@@ -354,7 +359,7 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 			}
 		}
 		if ns != Doing {
-			t.WaitTask, t.WaitNote, t.Stage = 0, "", Dev
+			t.WaitTask, t.WaitNote, t.Todo, t.Stage = 0, "", "", Dev
 		}
 		t.Status = ns
 		logStatus = ns
@@ -364,6 +369,9 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 	}
 	if t.Status != Doing && (t.WaitTask != 0 || t.WaitNote != "") {
 		return errors.New("--wait-task / --wait only apply to status doing")
+	}
+	if t.Status != Doing && t.Todo != "" {
+		return errors.New("--todo only applies to status doing")
 	}
 	if t.Status != Doing && t.Stage != Dev {
 		return errors.New("--stage only applies to status doing")
@@ -387,9 +395,9 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 	}
 	_, err := tx.Exec(`UPDATE tasks SET title = ?, status = ?, stage = ?, progress = ?, wait_task = NULLIF(?, 0), wait_note = ?,
 source = ?, private = ?, cancel_reason = ?, plan_start = ?, due = ?, due_first = ?, due_changes = ?,
-started_at = ?, done_at = ?, last_session = ?, updated_at = ?, auto_done = ?, updated_by = ?, follows = NULLIF(?, 0) WHERE id = ?`,
+started_at = ?, done_at = ?, last_session = ?, updated_at = ?, auto_done = ?, updated_by = ?, follows = NULLIF(?, 0), todo = ? WHERE id = ?`,
 		t.Title, t.Status, t.Stage, t.Progress, t.WaitTask, t.WaitNote, t.Source, t.Private, t.CancelReason,
-		t.PlanStart, t.Due, t.DueFirst, t.DueChanges, t.StartedAt, t.DoneAt, t.LastSession, t.UpdatedAt, t.AutoDone, t.UpdatedBy, t.Follows, t.ID)
+		t.PlanStart, t.Due, t.DueFirst, t.DueChanges, t.StartedAt, t.DoneAt, t.LastSession, t.UpdatedAt, t.AutoDone, t.UpdatedBy, t.Follows, t.Todo, t.ID)
 	if err != nil {
 		return err
 	}
@@ -595,7 +603,7 @@ func (s *Store) Commits(taskID int64) ([]string, error) {
 	return out, rows.Err()
 }
 
-// describe 是纠正记录里用的任务样子：标题、状态、阶段、受阻在等什么。进度不算，差一点不算纠正。
+// 进度不算，差一点不算纠正
 func (t Task) describe() string {
 	s := "「" + t.Title + "」" + string(t.Status)
 	if t.Stage != Dev {
@@ -606,6 +614,9 @@ func (t Task) describe() string {
 	}
 	if t.WaitTask != 0 {
 		s += fmt.Sprintf("（受阻：等 #%d）", t.WaitTask)
+	}
+	if t.Todo != "" {
+		s += "（待办：" + t.Todo + "）"
 	}
 	return s
 }

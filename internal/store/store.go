@@ -231,6 +231,8 @@ CREATE TABLE message_images (
 CREATE INDEX message_images_file ON message_images(file);
 `, `
 ALTER TABLE messages ADD COLUMN ip TEXT NOT NULL DEFAULT '';
+`, `
+ALTER TABLE tasks ADD COLUMN todo TEXT NOT NULL DEFAULT '';
 `}
 
 func (s *Store) migrate() error {

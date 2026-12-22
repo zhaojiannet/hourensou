@@ -29,7 +29,7 @@ func (s *summarizer) scrubMoney(ctx context.Context, cfg config.Config, label st
 	var fields []*string
 	for i := range ops {
 		o := &ops[i]
-		for _, f := range []*string{&o.Title, &o.Log, &o.WaitNote, &o.CancelReason, &o.Source} {
+		for _, f := range []*string{&o.Title, &o.Log, &o.WaitNote, &o.Todo, &o.CancelReason, &o.Source} {
 			if hasMoney(*f) {
 				fields = append(fields, f)
 			}

@@ -224,11 +224,11 @@ type settingsPage struct {
 	// Untranslated 小于 0 表示数不出来
 	Untranslated int
 	// CorrOpen 为真时纠正记录展开：刚删了一条，可能还要接着删
-	CorrOpen     bool
-	ImagesOn     bool
-	ImageCount   int
-	ImageMB      string
-	KeepDays     int
+	CorrOpen   bool
+	ImagesOn   bool
+	ImageCount int
+	ImageMB    string
+	KeepDays   int
 }
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request, l *Lang) {
@@ -622,22 +622,22 @@ type opt struct {
 }
 
 type editPage struct {
-	ID                                       int64
-	Project, Task                            string
-	Title, WaitNote, Start, Due, Note, Error string
-	Sources                                  []string
+	ID                                             int64
+	Project, Task                                  string
+	Title, WaitNote, Todo, Start, Due, Note, Error string
+	Sources                                        []string
 	// Known 是用过的来源，给输入时提示；Quick 是其中用得最多的几个，列在输入框下面点一下就加
-	Known, Quick []opt
-	Progress     int
-	Private                                  bool
-	Statuses, Stages                         []opt
+	Known, Quick     []opt
+	Progress         int
+	Private          bool
+	Statuses, Stages []opt
 }
 
 // quickSources 是编辑页来源输入框下面直接列出的已有来源个数
 const quickSources = 10
 
 func (s *Server) editForm(l *Lang, cfg config.Config, t store.Task) (*editPage, error) {
-	f := &editPage{ID: t.ID, Project: cfg.Name(t.Project), Task: t.Title, Title: t.Title, WaitNote: t.WaitNote,
+	f := &editPage{ID: t.ID, Project: cfg.Name(t.Project), Task: t.Title, Title: t.Title, WaitNote: t.WaitNote, Todo: t.Todo,
 		Start: t.PlanStart, Due: t.Due, Progress: t.Progress, Private: t.Private}
 	f.setStatus(l, t.Status)
 	f.setStage(l, t.Stage)
@@ -720,7 +720,7 @@ func (s *Server) editTask(w http.ResponseWriter, r *http.Request, l *Lang) {
 			s.fail(w, err)
 			return
 		}
-		e.Title, e.WaitNote, e.Start, e.Due, e.Note = f.Get("title"), f.Get("wait"), f.Get("start"), f.Get("due"), f.Get("note")
+		e.Title, e.WaitNote, e.Todo, e.Start, e.Due, e.Note = f.Get("title"), f.Get("wait"), f.Get("todo"), f.Get("start"), f.Get("due"), f.Get("note")
 		e.Private, e.Error = f.Get("private") == "on", msg
 		e.setSources(formSources(f))
 		if v, err := strconv.Atoi(f.Get("progress")); err == nil {
@@ -766,6 +766,9 @@ func (s *Server) editTask(w http.ResponseWriter, r *http.Request, l *Lang) {
 	}
 	if v := strings.TrimSpace(f.Get("wait")); st == store.Doing && v != t.WaitNote {
 		p.WaitNote = &v
+	}
+	if v := strings.TrimSpace(f.Get("todo")); st == store.Doing && v != t.Todo {
+		p.Todo = &v
 	}
 	if v := f.Get("start"); v != t.PlanStart {
 		p.PlanStart = &v

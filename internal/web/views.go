@@ -30,8 +30,6 @@ type snapshot struct {
 	tr map[string]string
 }
 
-// snapshot 读出生成页面要用的数据。开了内容翻译时，任务的标题、来源、受阻说明换成 l 这种语言的译文，
-// 进展和反馈在显示时用 text 换；编辑页、设置页不经过这里，看到的是原文。
 func (s *Server) snapshot(l *Lang) (*snapshot, error) {
 	cfg, err := config.Load(s.dataDir)
 	if err != nil {
@@ -72,7 +70,7 @@ func (s *Server) snapshot(l *Lang) (*snapshot, error) {
 		}
 	}
 	for i, t := range tasks {
-		tasks[i].Title, tasks[i].WaitNote = sn.text(t.Title), sn.text(t.WaitNote)
+		tasks[i].Title, tasks[i].WaitNote, tasks[i].Todo = sn.text(t.Title), sn.text(t.WaitNote), sn.text(t.Todo)
 		sn.byID[t.ID] = tasks[i]
 	}
 	return sn, nil
@@ -120,6 +118,7 @@ type card struct {
 	Blocked  *tagItem
 	Wait     *wait
 	WaitMore string // 受阻在等什么，显示在标题下面
+	Todo     string
 	// Checks 只有跑过的检查，没跑的不显示
 	Checks   []tagItem
 	Bar      bool
@@ -173,6 +172,9 @@ func (sn *snapshot) card(l *Lang, t store.Task) card {
 			tag, kind, more := blockedTag(l, c.Wait)
 			c.Blocked = &tagItem{Text: tag, Kind: kind}
 			c.WaitMore = more
+		}
+		if t.Todo != "" {
+			c.Todo = l.T("todo", "x", t.Todo)
 		}
 	}
 	for _, ch := range sn.checks[t.ID] {

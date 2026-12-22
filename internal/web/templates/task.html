@@ -5,6 +5,7 @@
 {{- if .Merge}}<button class="{{c "iconBtn"}} size-9" type="button" data-open="merge" title="{{$l.T "task_merge"}}" aria-label="{{$l.T "task_merge"}}">{{template "icon-merge"}}</button>{{end}}
 <form method="post" action="{{$l.Base}}/task/{{.C.ID}}/delete" data-confirm="{{$l.T "edit_delete_confirm"}}"><button class="{{c "iconBtn"}} size-9 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400" type="submit" title="{{$l.T "set_delete"}}" aria-label="{{$l.T "set_delete"}}">{{template "icon-trash"}}</button></form></div>{{end}}</div>
 {{- with .C.Wait}}<p class="-mt-4 mb-6 {{c "waitLine"}}">{{template "wait" dict "L" $l "W" .}}</p>{{end}}
+{{- with .C.Todo}}<p class="-mt-4 mb-6 {{c "waitLine"}}">{{.}}</p>{{end}}
 {{- if .Saved}}<p class="-mt-2 mb-6 {{c "noteOk"}}" role="status">{{$l.T "edit_saved"}}</p>{{end}}
 {{- if .Merged}}<p class="-mt-2 mb-6 {{c "noteOk"}}" role="status">{{$l.T "task_merged"}}</p>{{end}}
 {{- if and .Local .Merge}}<dialog class="m-auto w-lg max-w-[calc(100vw-2rem)] rounded-lg bg-white p-6 text-zinc-950 shadow-lg ring-1 ring-zinc-950/10 backdrop:bg-zinc-950/25 dark:bg-zinc-900 dark:text-white dark:ring-white/10" id="merge" aria-labelledby="merge-title">

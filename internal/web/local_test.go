@@ -220,12 +220,16 @@ func TestEditTask(t *testing.T) {
 	form.Set("stage", "commit")
 	form.Set("wait", "等客户确认格式")
 	form.Set("note", "其实在等客户")
+	form.Set("todo", "转告客户改期")
 	if resp := f.post(t, path, form, f.srv.URL); !strings.Contains(resp.Header.Get("Location"), "saved=1") {
 		t.Fatalf("保存失败: %s", resp.Header.Get("Location"))
 	}
 	task, _ := f.st.Task(id)
 	if task.Status != store.Doing || task.Stage != store.Commit || task.WaitNote != "等客户确认格式" || task.UpdatedBy != store.ByManual {
 		t.Errorf("任务: %+v", task)
+	}
+	if _, body := f.do(t, "GET", "/zh/", nil, "pw"); task.Todo != "转告客户改期" || !strings.Contains(body, "待办：转告客户改期") {
+		t.Errorf("待办应存下并显示在卡片上: %q", task.Todo)
 	}
 	cs, _ := f.st.Corrections(10)
 	if len(cs) != 1 || cs[0].Note != "其实在等客户" || !strings.Contains(cs[0].After, "·commit") || !strings.Contains(cs[0].After, "受阻：等客户确认格式") {

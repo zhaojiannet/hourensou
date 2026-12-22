@@ -61,6 +61,7 @@
 <a class="mt-2 block {{c "title"}} after:absolute after:inset-0" href="{{$l.Base}}/task/{{.ID}}">{{.Title}}</a>
 {{- with .Meta}}<div class="mt-1 flex flex-wrap gap-x-3 {{c "muted"}} tabular-nums">{{range .}}<span>{{.}}</span>{{end}}</div>{{end}}
 {{- with .WaitMore}}<p class="mt-1.5 {{c "muted"}}">{{.}}</p>{{end}}
+{{- with .Todo}}<p class="mt-1.5 {{c "muted"}}">{{.}}</p>{{end}}
 {{- with .Checks}}<div class="mt-2 flex flex-wrap gap-1.5">{{range .}}<span class="{{c "tag"}} {{tag .Kind}} relative z-10"{{with .Title}} title="{{.}}"{{end}}>{{.Text}}</span>{{end}}</div>{{end}}
 {{- if or .Starts .Due}}<div class="mt-3 flex items-center gap-4"><div class="flex-1">{{if .Starts}}<span class="whitespace-nowrap {{c "muted"}}">{{.Starts}}</span>{{end}}</div><div class="shrink-0 tabular-nums">{{template "due" dict "L" $l "C" .}}</div></div>{{end}}
 </div></article>{{end}}{{end}}

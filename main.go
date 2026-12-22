@@ -21,7 +21,7 @@ var usage = `usage:
   hourensou task list [--all]
   hourensou task show <id>
   hourensou task add --title TEXT [--status S] [--stage G] [--progress N] [--due DATE] [--start DATE]
-                     [--wait-task ID | --wait TEXT] [--source TEXT] [--private] [--log TEXT] [--commit SHA]...
+                     [--wait-task ID | --wait TEXT] [--todo TEXT] [--source TEXT] [--private] [--log TEXT] [--commit SHA]...
                      [--on YYYY-MM-DD]
   hourensou task update <id> [same flags as add] [--no-wait] [--public] [--reason TEXT]
   hourensou task log <id> TEXT
@@ -40,6 +40,7 @@ var usage = `usage:
 status: ` + strings.Join(store.StatusNames(), " | ") + `
 stage:  ` + strings.Join(store.Stages, " | ") + `   (doing only; push/deploy are set by hourensou itself)
 wait:   --wait-task / --wait mark a doing task as blocked; --no-wait clears it
+todo:   the next step the user has to do on a doing task; --todo "" clears it
 dates:  YYYY-MM-DD`
 
 func main() {

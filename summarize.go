@@ -494,6 +494,7 @@ type taskView struct {
 	Progress    int         `json:"progress"`
 	WaitNote    string      `json:"wait_note,omitempty"`
 	WaitTask    int64       `json:"wait_task,omitempty"`
+	Todo        string      `json:"todo,omitempty"`
 	Start       string      `json:"start,omitempty"`
 	Due         string      `json:"due,omitempty"`
 	Updated     string      `json:"updated"`
@@ -520,7 +521,7 @@ func (s *summarizer) taskViews(tasks []store.Task, session string, logs int) (st
 	views := make([]taskView, 0, len(tasks))
 	for _, t := range tasks {
 		v := taskView{ID: t.ID, Title: t.Title, Status: string(t.Status), Stage: string(t.Stage), Progress: t.Progress, WaitNote: t.WaitNote,
-			WaitTask: t.WaitTask, Start: t.PlanStart, Due: t.Due, ThisSession: session != "" && t.LastSession == session,
+			WaitTask: t.WaitTask, Todo: t.Todo, Start: t.PlanStart, Due: t.Due, ThisSession: session != "" && t.LastSession == session,
 			Auto: t.AutoDone, Updated: time.Unix(t.UpdatedAt, 0).Local().Format(transcript.Stamp)}
 		for _, c := range checks[t.ID] {
 			v.Checks = append(v.Checks, checkView{Kind: c.Kind, Result: c.Result, Note: c.Note})
@@ -641,6 +642,7 @@ const statusRules = `状态：
 - done：做完了。要改代码的事提交了就是 done，同时把这件事的提交号填进 commits（只能用给你的提交列表里的提交号）；推送、部署由程序核对，没上线的程序会留在进行中。不用改代码的事（排查、调研、回答清楚了）做完就是 done；但排查、调研、定方案只是为后面改代码做准备的，只算这件事的一步，方案写完、发布了也不标 done
 - cancelled：用户明确说不做了，同时给 cancel_reason
 受阻：doing 的任务自己推进不了、在等别的任务、别人操作或外部回复时，给 wait_note（一句短话说在等什么）或 wait_task（在等的任务号）；卡住的事解决了给 unblock。等用户自己确认、验证、提交不算受阻，用 stage 表示。
+待办：doing 的任务要用户自己做一步才能往下走时（部署、到后台确认、转告别人），给 todo，动词开头的一句短话，20 字以内，比如「部署后台服务」；已有的 todo 做完了给 todo_done，换成了别的就给新的 todo。只写对话或记录里明确说了要用户做的，没有就不给；等别人的写 wait_note，不写 todo。
 检查：对话里给这件事跑了代码审查（比如 /code-review）或 e2e 测试时给 checks，每种一条：kind 是 review 或 e2e；result 是 pass 或 fail。fail 只在测出了异常、还没处理时给：审查发现的问题没修也没说明不改，e2e 有用例因为程序的问题失败（被测的程序启动不了也算）；note 用一句话说没过在哪。没测出异常就给 pass：e2e 有一部分因为跟这次改动无关的环境问题测不了（弹窗挡住、本机数据没同步、依赖的其他服务没开），跑到的都没发现程序的问题，也给 pass，note 写哪些没测到。一条都没跑成的，当成没跑 e2e，不给。任务已有的 checks 里是 fail，对话里把那些问题修完了，或讲清理由决定不改，也给这种检查 pass，note 写怎么处理的，比如「2 处已修、2 处说明理由不改」。下面几种也算处理了，给 pass：问题改了、只是还没完全验证，note 写哪里没验证；讲清理由定下以后再处理（比如部署后再补数据），note 写什么时候做；剩下的只是建议、不会让程序出错，在等用户决定改不改。剩下的问题会让程序出错，或者要做的还没做完，仍给 fail。没跑审查、也没处理没过的问题就不给，不是每件事都要审查、跑 e2e。
 收尾：Claude 汇报做完了、用户说「完成了」「好了」「ok」「可以了」「结束」这类话时，对话里做的、已经办成的任务标成 done；受阻在等的事对话里已经办成了，给 unblock 并按实际改状态。不要等用户逐条点名。
 auto_done 为 true 的任务在等推送和部署，不要改它的状态和阶段。现有任务的状态跟对话对不上时，按上面的说明改正。
@@ -653,7 +655,7 @@ const logRules = `log 写这段对话给这件事带来的结果，一句话，4
 - 不复述看板上已有的：状态、阶段、进度、在等什么、提交了没有
 - 没有新结果（只是讨论、没定下来）就给空字符串`
 
-const writingRules = `写法：标题和 log 用简体中文，写给不看代码的人看：做了什么、到哪一步，用业务上的说法，不写文件名、函数名、命令、代码细节。标题 40 字以内。
+const writingRules = `写法：标题、log 和 todo 用简体中文，写给不看代码的人看：做了什么、到哪一步，用业务上的说法，不写文件名、函数名、命令、代码细节。标题 40 字以内。
 绝对不能写进去：价格和金额、客户和个人的信息（姓名、电话、地址、邮箱）、账号密码和任何密钥凭证、内网地址和 IP。
 结果本身就是金额时（算出了合计、总价），也只写做了什么，不写数字：「机票和住宿都算进去了」，不写「机票加住宿一共 123,456 円」。`
 
@@ -671,6 +673,8 @@ type op struct {
 	WaitNote     string   `json:"wait_note"`
 	WaitTask     int64    `json:"wait_task"`
 	Unblock      bool     `json:"unblock"`
+	Todo         string   `json:"todo"`
+	TodoDone     bool     `json:"todo_done"`
 	AwaitedBy    []int64  `json:"awaited_by"`
 	Follows      int64    `json:"follows"`
 	Checks       []check  `json:"checks"`
@@ -704,6 +708,8 @@ var summarySchema = strings.NewReplacer(
 "wait_note":{"type":"string","description":"受阻时在等什么"},
 "wait_task":{"type":"integer","description":"受阻时在等的另一条任务的任务号"},
 "unblock":{"type":"boolean","description":"受阻的事解决了"},
+"todo":{"type":"string","description":"要用户自己做的下一步"},
+"todo_done":{"type":"boolean","description":"todo 里那步做完了"},
 "awaited_by":{"type":"array","items":{"type":"integer"},"description":"别处在等这件事的受阻任务的任务号"},
 "follows":{"type":"integer","description":"add 时：这件事是接着哪条已完成的任务做的，填那条的任务号"},
 "checks":{"type":"array","items":{"type":"object","properties":{
@@ -836,6 +842,13 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 		}
 		if o.WaitNote != "" {
 			p.WaitNote = &o.WaitNote
+		}
+		if o.TodoDone {
+			empty := ""
+			p.Todo = &empty
+		}
+		if o.Todo != "" {
+			p.Todo = &o.Todo
 		}
 	}
 	if status == store.Scheduled && p.PlanStart == nil && (cur == nil || cur.PlanStart == "") {

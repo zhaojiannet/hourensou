@@ -151,7 +151,7 @@ func (e *env) holdDone(commits []store.CommitRef, p *store.Patch) string {
 		stage = store.Deploy
 	}
 	doing, auto, zero, empty := store.Doing, true, int64(0), ""
-	p.Status, p.Stage, p.WaitNote, p.WaitTask, p.AutoDone = &doing, &stage, &empty, &zero, &auto
+	p.Status, p.Stage, p.WaitNote, p.WaitTask, p.Todo, p.AutoDone = &doing, &stage, &empty, &zero, &empty, &auto
 	if len(unpushed) > 0 {
 		return fmt.Sprintf("commit %s is not pushed yet, so the task stays in progress; hourensou marks it done automatically once it is pushed and deployed", unpushed[0])
 	}
