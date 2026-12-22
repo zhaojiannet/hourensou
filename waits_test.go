@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhaojiannet/hourensou/internal/config"
 	"github.com/zhaojiannet/hourensou/internal/store"
 )
 
@@ -109,5 +110,20 @@ func TestWaitsKeepPrivateTasksOutOfPrompts(t *testing.T) {
 	}
 	if tk, _ := e.st.Task(waiting); tk.WaitTask != 0 {
 		t.Fatalf("应照常解除受阻: %+v", tk)
+	}
+}
+
+func TestResolvedWaitKeepsNewReason(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	target, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("前置"), Status: ptrSt(store.Done)})
+	note := "等前置做完"
+	id, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("后续"), Status: ptrSt(store.Doing), WaitTask: &target, WaitNote: &note})
+	s, _ := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"wait_note":"等客户回复","log":"前置好了"}]}`, id), nil
+	})
+	s.resolveWaits(context.Background(), config.Config{})
+	if tk, _ := e.st.Task(id); tk.WaitTask != 0 || tk.WaitNote != "等客户回复" {
+		t.Fatalf("应换成新的受阻原因: %+v", tk)
 	}
 }

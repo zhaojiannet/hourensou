@@ -77,7 +77,11 @@ func (s *summarizer) resolveWait(ctx context.Context, cfg config.Config, t, targ
 	}
 	if cur.Status == store.Doing && cur.WaitTask == target.ID {
 		zero, empty := int64(0), ""
-		return s.e.st.UpdateTask(t.ID, "", store.Patch{WaitTask: &zero, WaitNote: &empty, By: store.ByAuto})
+		p := store.Patch{WaitTask: &zero, By: store.ByAuto}
+		if cur.WaitNote == t.WaitNote {
+			p.WaitNote = &empty
+		}
+		return s.e.st.UpdateTask(t.ID, "", p)
 	}
 	return nil
 }
