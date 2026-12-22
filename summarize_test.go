@@ -855,6 +855,29 @@ func TestGitIgnoresProgramsInRepoConfig(t *testing.T) {
 	}
 }
 
+func TestReviewSeesLastRepliesOfStalledTask(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	doing := store.Doing
+	now := time.Date(2026, 12, 22, config.DefaultReviewHour, 5, 0, 0, time.Local)
+	e.st.Now = func() time.Time { return now.Add(-14 * 24 * time.Hour) }
+	id, _ := e.st.AddTask(root, "old", store.Patch{Title: ptrS("补录快递单号"), Status: &doing})
+	e.st.RecordReply("old", root, "导入文件已备好，等你在后台导入")
+	e.st.Now = func() time.Time { return now }
+
+	s, prompts := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"todo":"在后台导入快递单号","log":""}]}`, id), nil
+	})
+	delete(s.retry, metaReview)
+	s.tick(context.Background())
+	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], "导入文件已备好，等你在后台导入") {
+		t.Fatalf("停了两周的任务，复查时应带上它所在会话的最后回复: %v", *prompts)
+	}
+	if tk, _ := e.st.Task(id); tk.Todo != "在后台导入快递单号" || tk.Status != store.Doing {
+		t.Fatalf("应记下待办: %+v", tk)
+	}
+}
+
 func TestTodoClearedWhenDoneByUserOrTaskFinished(t *testing.T) {
 	e := testEnv(t)
 	root := t.TempDir()

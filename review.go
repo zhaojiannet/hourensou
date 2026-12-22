@@ -21,6 +21,8 @@ const (
 	reviewMaxCommit = 40
 	reviewLimit     = 40000
 	recordMax       = 1500
+	reviewReplies   = 3
+	replyMax        = 600
 )
 
 // maybeReview 每天一次，把各项目没完成的任务对照最近的回复和提交复查一遍，改正不对的状态和进度。
@@ -92,6 +94,16 @@ func (s *summarizer) review(ctx context.Context, cfg config.Config, root string)
 	if err := s.writeCorrections(&b, cfg); err != nil {
 		return err
 	}
+	replies, err := s.e.st.OpenTaskReplies(root, reviewReplies)
+	if err != nil {
+		return err
+	}
+	replies = slices.DeleteFunc(replies, func(r store.SessionReplies) bool {
+		return len(r.Replies) == 0 || cfg.Excluded(r.Project) || s.skip(r.Project)
+	})
+	b.WriteString("每条没完成的任务所在会话的最后几轮回复，不管过了多久：\n")
+	b.WriteString(renderReplies(replies))
+	b.WriteString("\n")
 	b.WriteString("最近三天 Claude 在这个项目各会话里每轮的最后回复（较早的可能省略）：\n")
 	b.WriteString(renderRecords(records, reviewLimit))
 	var res summary
@@ -103,6 +115,24 @@ func (s *summarizer) review(ctx context.Context, cfg config.Config, root string)
 	s.scrubMoney(ctx, cfg, "review", ops)
 	s.apply(cfg, "review", "", root, tasks, commits, 0, ops, nil)
 	return nil
+}
+
+func renderReplies(sessions []store.SessionReplies) string {
+	if len(sessions) == 0 {
+		return "（没有）\n"
+	}
+	var b strings.Builder
+	for _, s := range sessions {
+		b.WriteString("任务")
+		for _, id := range s.Tasks {
+			fmt.Fprintf(&b, " #%d", id)
+		}
+		b.WriteString("：\n")
+		for _, r := range s.Replies {
+			fmt.Fprintf(&b, "[%s] %s\n", time.Unix(r.At, 0).Local().Format(transcript.Stamp), transcript.Clip(r.Text, replyMax))
+		}
+	}
+	return b.String()
 }
 
 // renderRecords 从新往旧取，总长不超过 limit 个字，再按时间先后排。
@@ -123,7 +153,7 @@ func renderRecords(records []store.Record, limit int) string {
 	return strings.Join(picked, "")
 }
 
-const reviewSystem = `你替一位开发者维护一个给别人看的工作进度看板。现在是每天早上的复查：你会拿到一个项目所有没完成的任务（带最近几条记录）、最近两周的提交、最近三天 Claude 在这个项目各会话里的回复。找出状态、阶段、受阻、进度明显跟实际不符的任务，改正它们。
+const reviewSystem = `你替一位开发者维护一个给别人看的工作进度看板。现在是每天早上的复查：你会拿到一个项目所有没完成的任务（带最近几条记录）、最近两周的提交、每条任务所在会话的最后几轮回复，最近三天 Claude 在这个项目各会话里的回复。找出状态、阶段、受阻、进度明显跟实际不符的任务，改正它们。
 
 要改的典型情况：
 - 记录或回复显示已经做完、提交了，任务还是 doing

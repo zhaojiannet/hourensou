@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 // Proc 是一个 Claude 进程当前对应的会话。/clear 之后进程不变、会话号变，SessionStart 钩子会更新这一行。
@@ -150,5 +151,62 @@ WHERE s.project = ? AND r.at >= ? AND r.text != '' ORDER BY r.at, r.id`, project
 		}
 		out = append(out, r)
 	}
+	return out, rows.Err()
+}
+
+type SessionReplies struct {
+	Session string
+	Project string
+	Tasks   []int64
+	Replies []Record
+}
+
+func (s *Store) OpenTaskReplies(project string, limit int) ([]SessionReplies, error) {
+	rows, err := s.db.Query(`SELECT ts.session, COALESCE(s.project, ''), ts.task_id FROM task_sessions ts
+JOIN tasks t ON t.id = ts.task_id LEFT JOIN sessions s ON s.id = ts.session
+WHERE t.project = ? AND t.status NOT IN ('done', 'cancelled') ORDER BY ts.session, ts.task_id`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionReplies
+	for rows.Next() {
+		var session, root string
+		var id int64
+		if err := rows.Scan(&session, &root, &id); err != nil {
+			return nil, err
+		}
+		if n := len(out); n == 0 || out[n-1].Session != session {
+			out = append(out, SessionReplies{Session: session, Project: root})
+		}
+		last := &out[len(out)-1]
+		last.Tasks = append(last.Tasks, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Replies, err = s.lastReplies(out[i].Session, limit); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) lastReplies(session string, limit int) ([]Record, error) {
+	rows, err := s.db.Query(`SELECT session, at, text FROM records WHERE session = ? AND text != '' ORDER BY id DESC LIMIT ?`, session, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		var r Record
+		if err := rows.Scan(&r.Session, &r.At, &r.Text); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	slices.Reverse(out)
 	return out, rows.Err()
 }
