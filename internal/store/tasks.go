@@ -820,7 +820,6 @@ func (s *Store) DeleteTask(id int64) error {
 
 // MergeTask 把任务 from 并进同一项目的任务 into，再删掉 from。
 // from 的进展挪到 into 的轨迹里，只留文字：状态、期限的标记是 from 自己的，留着会在 into 里显示一个不属于它的「已完成」。
-// 提交、会话、纠正、检查、留言都改挂 into；在等 from 的任务改成等 into，接着 from 做的改成接着 into。into 的开始时间取两条里早的那个。
 func (s *Store) MergeTask(from, into int64) error {
 	if from == into {
 		return errors.New("cannot merge a task into itself")
@@ -839,6 +838,32 @@ func (s *Store) MergeTask(from, into int64) error {
 	start := dst.StartedAt
 	if src.StartedAt != 0 && (start == 0 || src.StartedAt < start) {
 		start = src.StartedAt
+	}
+	done := dst.DoneAt
+	if src.Status == Done && dst.Status == Done {
+		done = max(done, src.DoneAt)
+	}
+	// 往上找 into 接着的那一串：里面有接着 from 的就断开，不然改挂 into 后会绕成一圈
+	follows, cut, inChain := dst.Follows, int64(0), false
+	for cur := dst; cur.Follows != 0; {
+		if cur.Follows == from {
+			cut = cur.ID
+			break
+		}
+		if cur, err = s.Task(cur.Follows); err != nil {
+			return err
+		}
+	}
+	for cur := src; cur.Follows != 0 && !inChain; {
+		if inChain = cur.Follows == into; inChain {
+			break
+		}
+		if cur, err = s.Task(cur.Follows); err != nil {
+			return err
+		}
+	}
+	if (follows == 0 || follows == from) && !inChain {
+		follows = src.Follows
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -861,11 +886,12 @@ func (s *Store) MergeTask(from, into int64) error {
 		`UPDATE corrections SET task_id = :into WHERE task_id = :from`,
 		`UPDATE messages SET task_id = :into WHERE task_id = :from`,
 		`UPDATE tasks SET wait_task = CASE id WHEN :into THEN NULL ELSE :into END WHERE wait_task = :from`,
-		`UPDATE tasks SET follows = CASE id WHEN :into THEN NULL ELSE :into END WHERE follows = :from`,
-		`UPDATE tasks SET started_at = :start, updated_at = :now WHERE id = :into`,
+		`UPDATE tasks SET follows = CASE id WHEN :cut THEN NULL ELSE :into END WHERE follows = :from`,
+		`UPDATE tasks SET started_at = :start, done_at = :done, follows = NULLIF(:follows, 0), private = :private, updated_at = :now WHERE id = :into`,
 		`DELETE FROM tasks WHERE id = :from`,
 	} {
-		if _, err := tx.Exec(q, sql.Named("from", from), sql.Named("into", into), sql.Named("start", start), sql.Named("now", s.now())); err != nil {
+		if _, err := tx.Exec(q, sql.Named("from", from), sql.Named("into", into), sql.Named("start", start), sql.Named("done", done),
+			sql.Named("follows", follows), sql.Named("cut", cut), sql.Named("private", src.Private || dst.Private), sql.Named("now", s.now())); err != nil {
 			return err
 		}
 	}

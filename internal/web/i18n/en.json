@@ -343,7 +343,7 @@
     "edit_delete_confirm": "Delete this task? This can't be undone.",
     "task_merge": "Merge into another task",
     "task_merge_title": "Merge into which task",
-    "task_merge_hint": "This task's updates move into the chosen task's timeline, along with its commits and feedback. This task is then deleted and can't be restored.",
+    "task_merge_hint": "This task's updates move into the chosen task's timeline, along with its commits and feedback. This task is then deleted and can't be restored. If either task is private, the merged one stays private.",
     "task_merge_submit": "Merge",
     "task_merged": "Merged into this task.",
     "blocked": "Blocked",

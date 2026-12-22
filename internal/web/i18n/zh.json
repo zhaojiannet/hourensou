@@ -339,7 +339,7 @@
     "edit_delete_confirm": "确定删除这条任务？删除后不能恢复。",
     "task_merge": "合并到其他任务",
     "task_merge_title": "合并到哪条任务",
-    "task_merge_hint": "这条的进展挪进选中那条的轨迹，提交、反馈也一起挂过去，之后这条删掉，不能恢复。",
+    "task_merge_hint": "这条的进展挪进选中那条的轨迹，提交、反馈也一起挂过去，之后这条删掉，不能恢复。有一条不公开时，合并后也不公开。",
     "task_merge_submit": "合并",
     "task_merged": "已合并进这条任务。",
     "blocked": "受阻",

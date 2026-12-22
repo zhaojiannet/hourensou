@@ -486,6 +486,9 @@ func (sn *snapshot) mergeTargets(l *Lang, t store.Task) []opt {
 	out := make([]opt, len(ts))
 	for i, o := range ts {
 		out[i] = opt{Value: strconv.FormatInt(o.ID, 10), Label: "#" + strconv.FormatInt(o.ID, 10) + " " + o.Title + l.T("sum_sep") + statusLabel(l, o.Status)}
+		if o.Private {
+			out[i].Label += l.T("sum_sep") + l.T("edit_f_private")
+		}
 	}
 	return out
 }
