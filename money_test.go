@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zhaojiannet/hourensou/internal/config"
+	"github.com/zhaojiannet/hourensou/internal/store"
 )
 
 func TestHasMoney(t *testing.T) {
@@ -66,5 +70,26 @@ func TestScrubMoneyDropsOnFailure(t *testing.T) {
 	s.scrubMoney(context.Background(), e.cfg, "test", ops)
 	if ops[0].Log != "" || ops[0].WaitNote != "等同伴确认" {
 		t.Fatalf("改写返回条数不对时带金额的句子应清空、其他不动，op = %+v", ops[0])
+	}
+}
+
+func TestCloseSessionRewritesMoney(t *testing.T) {
+	e := testEnv(t)
+	root := t.TempDir()
+	doing := store.Doing
+	id, _ := e.st.AddTask(root, "s1", store.Patch{Title: ptrS("旅行预算表"), Status: &doing})
+	e.st.RecordReply("s1", root, "算好了，等你付款")
+	s, _ := testSummarizer(t, e, func(prompt string) (string, error) {
+		if strings.HasPrefix(prompt, "[") {
+			return `{"texts":["机票和住宿都算进去了","支付机票款"]}`, nil
+		}
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"log":"一共 123,456 円","todo":"支付 ¥5,000"}]}`, id), nil
+	})
+	if err := s.closeSession(context.Background(), config.Config{}, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	logs, _ := e.st.Logs(id)
+	if tk, _ := e.st.Task(id); tk.Todo != "支付机票款" || logs[0].Text != "机票和住宿都算进去了" {
+		t.Fatalf("收尾写进去的文字也不能带金额: todo=%q logs=%+v", tk.Todo, logs)
 	}
 }
