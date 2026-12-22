@@ -410,7 +410,7 @@ func (s *Server) messageForm(w http.ResponseWriter, r *http.Request, l *Lang) {
 			f.About = r.URL.Query().Get("task")
 		}
 	}
-	p, err := s.messagePage(sn, l, f, true)
+	p, err := s.messagePage(sn, l, f, true, 0)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -487,7 +487,7 @@ func (s *Server) messagePost(w http.ResponseWriter, r *http.Request, l *Lang) {
 		return
 	}
 	f := postedMsg(r)
-	m, errs := s.validate(sn, l, f)
+	m, errs := s.validate(sn, l, f, 0)
 	var ups []upload
 	if !sn.cfg.NoImages {
 		var imgErrs []string
@@ -507,7 +507,7 @@ func (s *Server) messagePost(w http.ResponseWriter, r *http.Request, l *Lang) {
 		http.Redirect(w, r, l.Base()+"/message?sent=1", http.StatusSeeOther)
 		return
 	}
-	p, err := s.messagePage(sn, l, f, true)
+	p, err := s.messagePage(sn, l, f, true, 0)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -516,7 +516,7 @@ func (s *Server) messagePost(w http.ResponseWriter, r *http.Request, l *Lang) {
 	s.render(w, r, l, http.StatusUnprocessableEntity, "message", l.T("msg_title"), "message", p)
 }
 
-func (s *Server) validate(sn *snapshot, l *Lang, f msgForm) (store.Message, []string) {
+func (s *Server) validate(sn *snapshot, l *Lang, f msgForm, linked int64) (store.Message, []string) {
 	m := store.Message{Body: f.Body, WantBy: f.Due, Urgency: f.Urgency}
 	var errs []string
 	switch n := utf8.RuneCountInString(f.Body); {
@@ -536,7 +536,7 @@ func (s *Server) validate(sn *snapshot, l *Lang, f msgForm) (store.Message, []st
 	} else {
 		id, ok := parseID(f.About)
 		t, found := sn.byID[id]
-		if !ok || !found || !sn.shown(t) {
+		if !ok || !found || !sn.shown(t) && id != linked {
 			errs = append(errs, l.T("err_task"))
 		} else {
 			m.TaskID, m.Project = t.ID, t.Project

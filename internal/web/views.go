@@ -726,7 +726,7 @@ type messagePage struct {
 }
 
 // messagePage 生成反馈页的数据；list 为假时不列之前的反馈（改反馈时用不上）
-func (s *Server) messagePage(sn *snapshot, l *Lang, f msgForm, list bool) (messagePage, error) {
+func (s *Server) messagePage(sn *snapshot, l *Lang, f msgForm, list bool, linked int64) (messagePage, error) {
 	p := messagePage{Form: f, MinBody: minBody, MaxBody: maxBody, NoImages: sn.cfg.NoImages, MaxImages: maxImages,
 		MaxImageMB: maxImageBytes >> 20, MaxImageBytes: maxImageBytes}
 	open := sn.openTasks()
@@ -759,6 +759,14 @@ func (s *Server) messagePage(sn *snapshot, l *Lang, f msgForm, list bool) (messa
 		if len(g.Opts) > 0 {
 			g.Name = l.T("done")
 			p.Groups = append(p.Groups, g)
+		}
+		// 挂的任务后来不公开、取消了也要留在选项里，不然一保存就断开了
+		if t, found := sn.byID[linked]; found && !sn.shown(t) {
+			name := l.T("other_work")
+			if sn.public(t) {
+				name = t.Title
+			}
+			p.Groups = append(p.Groups, optGroup{Name: statusLabel(l, t.Status), Opts: []option{{ID: linked, Title: name}}})
 		}
 		return p, nil
 	}

@@ -41,7 +41,7 @@ func (s *Server) messageEdit(w http.ResponseWriter, r *http.Request, l *Lang) {
 }
 
 func (s *Server) renderMsgEdit(w http.ResponseWriter, r *http.Request, l *Lang, sn *snapshot, m store.Message, f msgForm, errs []string, status int) {
-	p, err := s.messagePage(sn, l, f, false)
+	p, err := s.messagePage(sn, l, f, false, m.TaskID)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -67,7 +67,7 @@ func (s *Server) messageUpdate(w http.ResponseWriter, r *http.Request, l *Lang) 
 		return
 	}
 	f := postedMsg(r)
-	m, errs := s.validate(sn, l, f)
+	m, errs := s.validate(sn, l, f, old.TaskID)
 	kept := liveImages(old.Images)
 	var ups []upload
 	if !sn.cfg.NoImages {
