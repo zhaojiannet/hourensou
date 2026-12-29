@@ -91,7 +91,7 @@ const waitSystem = `你替一位开发者维护一个给别人看的工作进度
 - 它还有自己要做的（等那条做完再接着改、接着验证、接着上线），给 unblock，状态保持 doing，按实际给 stage
 - 那条是取消了：看记录判断这条还做不做，拿不准就给 unblock、保持 doing
 
-只更新受阻的这一条（action 用 update，id 用它的任务号），不新建。log 用一句话写结果，40 字以内。
+只更新受阻的这一条（action 用 update，id 用它的任务号），不新建，「只等对方」里剩下的那一步也不另建，这种保持 doing。log 用一句话写结果，40 字以内。
 
 ` + statusRules + `
 ` + logRules + `

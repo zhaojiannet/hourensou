@@ -141,8 +141,8 @@ func (s *summarizer) closeSession(ctx context.Context, cfg config.Config, sessio
 		if err := askModel(ctx, s.run, cfg.SummarizeModel(), closeSystem, b.String(), summarySchema, &res); err != nil {
 			return fmt.Errorf("close: %w", err)
 		}
-		ops := slices.DeleteFunc(res.Ops, func(o op) bool {
-			return o.Action != "update" || !slices.ContainsFunc(ts, func(t store.Task) bool { return t.ID == o.ID })
+		ops := slices.DeleteFunc(existingOnly(res.Ops), func(o op) bool {
+			return o.Action == "update" && !slices.ContainsFunc(ts, func(t store.Task) bool { return t.ID == o.ID })
 		})
 		s.scrubMoney(ctx, cfg, "close "+session, ops)
 		s.apply(cfg, "close "+session, session, root, ts, commits, 0, ops, nil)
@@ -174,10 +174,11 @@ const closeSystem = `你替一位开发者维护一个给别人看的工作进�
 
 用户多半是做完了才关会话，关之前不一定会说「完成了」。逐条看这些任务：
 - 回复显示这件事已经办成（改好了、发布了、上线了、核对过了、查清楚了、回答清楚了），只剩用户自己看一眼的，标 done
-- 回复里明确还有没做完的部分、说了下次接着做、在等别人或外部回复的，保持原样，受阻的保持受阻
+- 用户这边的活都做完了、只等对方的，按下面「只等对方」标 done
+- 回复里明确还有没做完的部分、说了下次接着做、要等对方答复才能接着做的，保持原样，受阻的保持受阻
 - 拿不准的保持原样
 
-只能更新这些任务（action 用 update），不新建。log 用一句话写这件事最后的结果，40 字以内；什么都不用改就返回空数组。
+只能更新这些任务（action 用 update），除了「只等对方」里剩下的那一步，不新建。log 用一句话写这件事最后的结果，40 字以内；什么都不用改就返回空数组。
 
 ` + statusRules + `
 ` + logRules + `

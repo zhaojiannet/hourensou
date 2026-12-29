@@ -135,16 +135,46 @@ func (s *summarizer) reviewTasks(ctx context.Context, cfg config.Config, root st
 	b.WriteString("每条没完成的任务所在会话的最后几轮回复，不管过了多久：\n")
 	b.WriteString(renderReplies(replies))
 	b.WriteString("\n")
+	if err := s.writeElsewhere(&b, cfg, root, tasks, now.Add(-reviewRecords).Unix()); err != nil {
+		return err
+	}
 	b.WriteString("最近三天 Claude 在这个项目各会话里每轮的最后回复（较早的可能省略）：\n")
 	b.WriteString(renderRecords(records, reviewLimit))
 	var res summary
 	if err := askModel(ctx, s.run, cfg.SummarizeModel(), reviewSystem, b.String(), summarySchema, &res); err != nil {
 		return fmt.Errorf("review: %w", err)
 	}
-	// 复查只改现有任务，新建交给会话整理，免得凭零散的回复建出重复任务
-	ops := slices.DeleteFunc(res.Ops, func(o op) bool { return o.Action != "update" })
+	ops := existingOnly(res.Ops)
 	s.scrubMoney(ctx, cfg, "review", ops)
 	s.apply(cfg, "review", "", root, tasks, commits, 0, ops, nil)
+	return nil
+}
+
+func (s *summarizer) writeElsewhere(b *strings.Builder, cfg config.Config, root string, tasks []store.Task, since int64) error {
+	if !slices.ContainsFunc(tasks, func(t store.Task) bool { return t.WaitNote != "" || t.Todo != "" }) {
+		return nil
+	}
+	all, err := s.e.st.Tasks("")
+	if err != nil {
+		return err
+	}
+	logs, err := s.e.st.LogsSince(since)
+	if err != nil {
+		return err
+	}
+	b.WriteString("最近三天别的项目里各任务的进展：\n")
+	for _, l := range logs {
+		i := slices.IndexFunc(all, func(t store.Task) bool { return t.ID == l.TaskID })
+		if i < 0 || l.Text == "" {
+			continue
+		}
+		t := all[i]
+		if t.Project == root || t.Private || cfg.Excluded(t.Project) || s.skip(t.Project) {
+			continue
+		}
+		fmt.Fprintf(b, "[%s] %s「%s」：%s\n", time.Unix(l.At, 0).Local().Format(transcript.Stamp), cfg.Name(t.Project), t.Title, l.Text)
+	}
+	b.WriteString("\n")
 	return nil
 }
 
@@ -184,18 +214,20 @@ func renderRecords(records []store.Record, limit int) string {
 	return strings.Join(picked, "")
 }
 
-const reviewSystem = `你替一位开发者维护一个给别人看的工作进度看板。现在是每天早上的复查：你会拿到一个项目所有没完成的任务（带最近几条记录）、最近两周的提交、每条任务所在会话的最后几轮回复，最近三天 Claude 在这个项目各会话里的回复。找出状态、阶段、受阻、进度明显跟实际不符的任务，改正它们。
+const reviewSystem = `你替一位开发者维护一个给别人看的工作进度看板。现在是每天早上的复查：你会拿到一个项目所有没完成的任务（带最近几条记录）、最近两周的提交、每条任务所在会话的最后几轮回复，别的项目里各任务最近三天的进展，最近三天 Claude 在这个项目各会话里的回复。找出状态、阶段、受阻、进度明显跟实际不符的任务，改正它们。
 
 要改的典型情况：
 - 记录或回复显示已经做完、提交了，任务还是 doing
 - 阶段落后了，比如已经验证过了还是 verify
-- 受阻在等的事已经有结果了（对方回复了、等的任务完成了），给 unblock
+- 受阻在等的事已经有结果了（对方回复了、等的任务完成了，也可能是在别的项目里办成的），给 unblock
 - planned、scheduled 的任务其实已经开始做了
 - 用户说以后再做的事记成了 doing
 - 进度明显跟记录对不上
-- 回复里说了要用户做哪一步、之后没有做过的迹象，任务还没写 todo；todo 写的那步已经做了，给 todo_done
+- 回复里说了要用户做哪一步、之后没有做过的迹象，任务还没写 todo；todo 写的那步已经做了（也可能是在别的项目里做的），给 todo_done
 
-没有把握的不改，没有证据就保持原样；「好几天没动静」本身不是改状态的理由。只能更新现有任务（action 用 update），不新建。log 用一句话说明为什么改，40 字以内；什么都不用改就返回空数组。
+有 wait_note 的 doing 任务逐条判断一次，不用等有新消息：标题说的事用户这边做完了没有。做完了、只剩对方审核或答复的，按下面「只等对方」标 done，对方答复后还有一小步的同时另建；主要的活还没做、要等答复才能做的保持受阻。
+
+其他的没有把握不改，没有证据就保持原样；「好几天没动静」本身不是改状态的理由。只能更新现有任务（action 用 update），除了「只等对方」里剩下的那一步，不新建。log 用一句话说明为什么改，40 字以内；什么都不用改就返回空数组。
 
 ` + statusRules + `
 ` + writingRules

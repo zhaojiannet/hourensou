@@ -287,7 +287,7 @@ func (s *summarizer) chunk(ctx context.Context, cfg config.Config, path string, 
 		return t.Status == store.Cancelled || (t.Status == store.Done && t.DoneAt < cutoff)
 	})
 	commits := recentCommits(cfg, c, root)
-	awaiting, err := s.awaiting(cfg, c.Session)
+	awaiting, err := s.awaiting(cfg, c.Session, root)
 	if err != nil {
 		return "", nil, err
 	}
@@ -409,10 +409,7 @@ const linkSchema = `{"type":"object","properties":{"links":{"type":"array","item
 "feedback":{"type":"integer","description":"反馈号"},
 "task":{"type":"integer","description":"任务号"}},"required":["feedback","task"]}}},"required":["links"]}`
 
-// awaiting 列出各项目里受阻、只写了在等什么的任务。交接给别的会话、别的项目时，受阻那边整理时还没有接手的任务可关联，
-// 要靠接手的会话整理时认出来，见 awaited_by。这个会话自己的任务不列，它不会等自己；不公开的也不列，
-// 免得模型把它的内容写进接手的公开任务
-func (s *summarizer) awaiting(cfg config.Config, session string) ([]store.Task, error) {
+func (s *summarizer) awaiting(cfg config.Config, session, root string) ([]store.Task, error) {
 	all, err := s.e.st.Tasks("")
 	if err != nil {
 		return nil, err
@@ -422,7 +419,8 @@ func (s *summarizer) awaiting(cfg config.Config, session string) ([]store.Task, 
 		return nil, err
 	}
 	return slices.DeleteFunc(all, func(t store.Task) bool {
-		return t.Status != store.Doing || t.WaitTask != 0 || t.WaitNote == "" || mine[t.ID] || t.Private ||
+		waits := t.WaitTask == 0 && t.WaitNote != ""
+		return t.Status != store.Doing || !waits && (t.Todo == "" || t.Project == root) || mine[t.ID] || t.Private ||
 			cfg.Excluded(t.Project) || s.skip(t.Project)
 	}), nil
 }
@@ -670,9 +668,16 @@ func (s *summarizer) prompt(cfg config.Config, c transcript.Chunk, root string, 
 		}
 	}
 	if len(awaiting) > 0 {
-		b.WriteString("各项目里受阻、在等别处的任务（wait_note 是在等什么）：\n")
+		b.WriteString("各项目里受阻、在等别处的任务，和别的项目里有待办的任务：\n")
 		for _, t := range awaiting {
-			fmt.Fprintf(&b, "- #%d %s「%s」：%s\n", t.ID, cfg.Name(t.Project), t.Title, t.WaitNote)
+			fmt.Fprintf(&b, "- #%d %s「%s」", t.ID, cfg.Name(t.Project), t.Title)
+			if t.WaitTask == 0 && t.WaitNote != "" {
+				fmt.Fprintf(&b, "；在等：%s", t.WaitNote)
+			}
+			if t.Todo != "" {
+				fmt.Fprintf(&b, "；待办：%s", t.Todo)
+			}
+			b.WriteString("\n")
 		}
 		b.WriteString("\n")
 	}
@@ -700,7 +705,7 @@ const summarizeSystem = `你替一位开发者维护一个给别人看的工作�
 分不清时看有没有新的事要做：只是看、问、核对，记进那一条；要动手做的不是那件东西本身，才另建。例外是那次 done 标早了、事情其实没做完：用户说还没做完，或者标 done 时只做完了中间一步（只查清了原因、只出了方案），对话接着做的还是这件事，这时改回 doing 继续记在那一条，不另建。
 这个会话还没有任务时，按用户在这个会话里最先提的需求建一条，标题写需求本身，不写当前正在做的那一步。
 会话以外的现有任务：对话接着做的是其中某一件（哪怕说法不同、修上一轮的问题、按用户反馈调整），就更新那一条，不要重复建；那一条已经 done 的，不管是不是在改那件东西，都另建一条，标题写这件新的事，follows 填那条的任务号。什么都不用改就返回空数组。
-别处在等的事：这段对话做的正是「各项目里受阻、在等别处的任务」里某几条在等的事（比如那边把需求交给了这个会话来实现），在登记这件事的那条 op 里给 awaited_by 填那几条的任务号，它们会改成等这件事完成。拿不准不给。
+别处在等的事：「各项目里受阻、在等别处的任务，和别的项目里有待办的任务」里，这段对话做的正是某几条在等的事（比如那边把需求交给了这个会话来实现），在登记这件事的那条 op 里给 awaited_by 填那几条的任务号，它们会改成等这件事完成。某一条在等的事、待办的那步在对话里已经办成了，另给一条 update，id 填它的任务号，只给 unblock 或 todo_done，和一句 log 写办成了什么。拿不准不给。
 
 ` + statusRules + `
 进度 progress 按实际估一个 0 到 100 的数。用户提到期限时填 due（YYYY-MM-DD）。
@@ -717,7 +722,8 @@ const statusRules = `状态：
 - doing：已经开始做、还没做完。同时给 stage 说做到哪一步：dev 开发中；verify 代码改完，页面效果或测试还没确认；commit 确认过了，还没提交
 - done：做完了。要改代码的事提交了就是 done，同时把这件事的提交号填进 commits（只能用给你的提交列表里的提交号）；推送、部署由程序核对，没上线的程序会留在进行中。不用改代码的事（排查、调研、回答清楚了）做完就是 done；但排查、调研、定方案只是为后面改代码做准备的，只算这件事的一步，方案写完、发布了也不标 done
 - cancelled：用户明确说不做了，同时给 cancel_reason
-受阻：doing 的任务自己推进不了、在等别的任务、别人操作或外部回复时，给 wait_note（一句短话说在等什么）或 wait_task（在等的任务号）；卡住的事解决了给 unblock。等用户自己确认、验证、提交不算受阻，用 stage 表示。
+只等对方：用户这边的活都做完了，剩下的只是对方去审核、注册、确认、答复，标 done，不留在 doing 等结果；log 写明做成了什么、还在等谁做什么。对方答复后用户还要做一小步的，原任务同样标 done，剩下那步另建一条（action 用 add）：status 给 planned，follows 填原任务号，标题写等到什么答复后做什么。主要的活要等对方答复才能做的不算，仍是 doing 加受阻；用户自己还要确认、验证、提交的也不算。
+受阻：doing 的任务主要的活还没做完，自己推进不了、在等别的任务、别人操作或外部回复时，给 wait_note（一句短话说在等什么）或 wait_task（在等的任务号）；卡住的事解决了给 unblock。等用户自己确认、验证、提交不算受阻，用 stage 表示。
 待办：doing 的任务要用户自己做一步才能往下走时（部署、到后台确认、转告别人），给 todo，动词开头的一句短话，20 字以内，比如「部署后台服务」；已有的 todo 做完了给 todo_done，换成了别的就给新的 todo。只写对话或记录里明确说了要用户做的，没有就不给；等别人的写 wait_note，不写 todo。
 检查：对话里给这件事跑了代码审查（比如 /code-review）或 e2e 测试时给 checks，每种一条：kind 是 review 或 e2e；result 是 pass 或 fail。fail 只在测出了异常、还没处理时给：审查发现的问题没修也没说明不改，e2e 有用例因为程序的问题失败（被测的程序启动不了也算）；note 用一句话说没过在哪。没测出异常就给 pass：e2e 有一部分因为跟这次改动无关的环境问题测不了（弹窗挡住、本机数据没同步、依赖的其他服务没开），跑到的都没发现程序的问题，也给 pass，note 写哪些没测到。一条都没跑成的，当成没跑 e2e，不给。任务已有的 checks 里是 fail，对话里把那些问题修完了，或讲清理由决定不改，也给这种检查 pass，note 写怎么处理的，比如「2 处已修、2 处说明理由不改」。下面几种也算处理了，给 pass：问题改了、只是还没完全验证，note 写哪里没验证；讲清理由定下以后再处理（比如部署后再补数据），note 写什么时候做；剩下的只是建议、不会让程序出错，在等用户决定改不改。剩下的问题会让程序出错，或者要做的还没做完，仍给 fail。没跑审查、也没处理没过的问题就不给，不是每件事都要审查、跑 e2e。
 收尾：Claude 汇报做完了、用户说「完成了」「好了」「ok」「可以了」「结束」这类话时，对话里做的、已经办成的任务标成 done；受阻在等的事对话里已经办成了，给 unblock 并按实际改状态。不要等用户逐条点名。
@@ -824,19 +830,27 @@ func jsonList(vs []string) string {
 
 // apply 逐条执行整理结果。一条出错只记日志、跳过，不让一条坏数据挡住这段对话的其他结果。
 // session 为空表示不是某个会话里的事（每天复查、resolveWait），不改任务记的会话；at 为 0 表示用现在的时间。
-// awaiting 是 awaited_by 能关联的受阻任务，没给模型看过的为 nil。返回执行成功的任务和各自这次的进展。
 func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks []store.Task, commits []commit, at int64, ops []op, awaiting []store.Task) []applied {
 	var done []applied
 	log.Printf("%s (%s): %d ops", label, filepath.Base(root), len(ops))
 	for _, o := range ops {
 		o.Source = store.MapSources(o.Source, cfg.Renamed)
+		has := func(ts []store.Task) bool {
+			return slices.ContainsFunc(ts, func(t store.Task) bool { return t.ID == o.ID })
+		}
+		if o.Action == "update" && !has(tasks) && has(awaiting) {
+			if err := s.settle(session, root, awaiting, at, o); err != nil {
+				log.Printf("%s: settle #%d: %v", label, o.ID, err)
+			}
+			continue
+		}
 		id, err := s.applyOp(session, root, tasks, commits, at, o)
 		if err != nil {
 			log.Printf("%s: %s #%d: %v", label, o.Action, o.ID, err)
 			continue
 		}
 		for _, w := range o.AwaitedBy {
-			if w == id || !slices.ContainsFunc(awaiting, func(t store.Task) bool { return t.ID == w }) {
+			if w == id || !slices.ContainsFunc(awaiting, func(t store.Task) bool { return t.ID == w && t.WaitTask == 0 && t.WaitNote != "" }) {
 				continue
 			}
 			if err := s.e.st.UpdateTask(w, "", store.Patch{WaitTask: &id, By: store.ByAuto}); err != nil {
@@ -846,6 +860,44 @@ func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks
 		done = append(done, applied{ID: id, Log: o.Log})
 	}
 	return done
+}
+
+// 不记成这个会话的任务，不然会话后面做的事会被记进那一条
+func (s *summarizer) settle(session, root string, awaiting []store.Task, at int64, o op) error {
+	i := slices.IndexFunc(awaiting, func(t store.Task) bool { return t.ID == o.ID })
+	// 等的是某条任务时由 resolveWaits 解除
+	unblock := o.Unblock && awaiting[i].WaitTask == 0
+	if !unblock && !o.TodoDone {
+		return nil
+	}
+	private, err := s.e.st.PrivateSessions()
+	if err != nil {
+		return err
+	}
+	if slices.Contains(private, session) {
+		o.Log = ""
+	}
+	o = op{Action: o.Action, ID: o.ID, Unblock: unblock, TodoDone: o.TodoDone, Log: o.Log}
+	_, err = s.applyOp("", root, awaiting, nil, at, o)
+	return err
+}
+
+// 剩下那步排在后面：执行时原任务要已经是完成，follows 才记得上
+func existingOnly(ops []op) []op {
+	var updates, rest []op
+	done := map[int64]bool{}
+	for _, o := range ops {
+		if o.Action == "update" {
+			updates = append(updates, o)
+			done[o.ID] = done[o.ID] || o.Status == string(store.Done)
+		}
+	}
+	for _, o := range ops {
+		if o.Action == "add" && o.Status == string(store.Planned) && done[o.Follows] {
+			rest = append(rest, o)
+		}
+	}
+	return append(updates, rest...)
 }
 
 type applied struct {
@@ -952,8 +1004,13 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 		}
 		// tasks 是整理前的样子，同一批里前面的 op 可能刚把那条标完成，状态要看库里现在的；在等推送、上线后自动完成的也算做完了
 		if o.Follows != 0 && slices.ContainsFunc(tasks, func(t store.Task) bool { return t.ID == o.Follows && t.Project == root }) {
-			if f, err := s.e.st.Task(o.Follows); err == nil && (f.Status == store.Done || f.AutoDone) {
-				p.Follows = &o.Follows
+			if f, err := s.e.st.Task(o.Follows); err == nil {
+				if f.Status == store.Done || f.AutoDone {
+					p.Follows = &o.Follows
+				}
+				if f.Private {
+					p.Private = &f.Private
+				}
 			}
 		}
 		s.e.holdDone(p.CommitList(root), &p)

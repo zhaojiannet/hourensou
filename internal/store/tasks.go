@@ -490,6 +490,10 @@ func (s *Store) StatusLogs() ([]Log, error) {
 	return s.logs(`SELECT task_id, at, status, due, text FROM task_logs WHERE status != '' ORDER BY at, id`)
 }
 
+func (s *Store) LogsSince(at int64) ([]Log, error) {
+	return s.logs(`SELECT task_id, at, status, due, text FROM task_logs WHERE at >= ? ORDER BY at, id`, at)
+}
+
 func (s *Store) logs(q string, args ...any) ([]Log, error) {
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
