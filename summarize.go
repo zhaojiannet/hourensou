@@ -420,9 +420,23 @@ func (s *summarizer) awaiting(cfg config.Config, session, root string) ([]store.
 	}
 	return slices.DeleteFunc(all, func(t store.Task) bool {
 		waits := t.WaitTask == 0 && t.WaitNote != ""
-		return t.Status != store.Doing || !waits && (t.Todo == "" || t.Project == root) || mine[t.ID] || t.Private ||
+		listed := t.Status == store.Doing && (waits || t.Todo != "" && t.Project != root) || t.Leftover() && t.Project != root
+		return !listed || mine[t.ID] || t.Private ||
 			cfg.Excluded(t.Project) || s.skip(t.Project)
 	}), nil
+}
+
+func (s *summarizer) lastLog(id int64) (string, error) {
+	logs, err := s.e.st.Logs(id)
+	if err != nil {
+		return "", err
+	}
+	for _, l := range slices.Backward(logs) {
+		if l.Text != "" {
+			return l.Text, nil
+		}
+	}
+	return "", nil
 }
 
 // scratch 判断是不是临时目录里的会话（测试、试验用的），这种不记。
@@ -668,7 +682,7 @@ func (s *summarizer) prompt(cfg config.Config, c transcript.Chunk, root string, 
 		}
 	}
 	if len(awaiting) > 0 {
-		b.WriteString("各项目里受阻、在等别处的任务，和别的项目里有待办的任务：\n")
+		b.WriteString("各项目里受阻、在等别处的任务，和别的项目里有待办、只剩尾巴的任务：\n")
 		for _, t := range awaiting {
 			fmt.Fprintf(&b, "- #%d %s「%s」", t.ID, cfg.Name(t.Project), t.Title)
 			if t.WaitTask == 0 && t.WaitNote != "" {
@@ -676,6 +690,15 @@ func (s *summarizer) prompt(cfg config.Config, c transcript.Chunk, root string, 
 			}
 			if t.Todo != "" {
 				fmt.Fprintf(&b, "；待办：%s", t.Todo)
+			}
+			if t.Leftover() {
+				b.WriteString("；只剩尾巴")
+			}
+			fmt.Fprintf(&b, "；进度 %d%%", t.Progress)
+			if last, err := s.lastLog(t.ID); err != nil {
+				return "", err
+			} else if last != "" {
+				fmt.Fprintf(&b, "；最近的记录：%s", last)
 			}
 			b.WriteString("\n")
 		}
@@ -705,7 +728,7 @@ const summarizeSystem = `你替一位开发者维护一个给别人看的工作�
 分不清时看有没有新的事要做：只是看、问、核对，记进那一条；要动手做的不是那件东西本身，才另建。例外是那次 done 标早了、事情其实没做完：用户说还没做完，或者标 done 时只做完了中间一步（只查清了原因、只出了方案），对话接着做的还是这件事，这时改回 doing 继续记在那一条，不另建。
 这个会话还没有任务时，按用户在这个会话里最先提的需求建一条，标题写需求本身，不写当前正在做的那一步。
 会话以外的现有任务：对话接着做的是其中某一件（哪怕说法不同、修上一轮的问题、按用户反馈调整），就更新那一条，不要重复建；那一条已经 done 的，不管是不是在改那件东西，都另建一条，标题写这件新的事，follows 填那条的任务号。什么都不用改就返回空数组。
-别处在等的事：「各项目里受阻、在等别处的任务，和别的项目里有待办的任务」里，这段对话做的正是某几条在等的事（比如那边把需求交给了这个会话来实现），在登记这件事的那条 op 里给 awaited_by 填那几条的任务号，它们会改成等这件事完成。某一条在等的事、待办的那步在对话里已经办成了，另给一条 update，id 填它的任务号，只给 unblock 或 todo_done，和一句 log 写办成了什么。拿不准不给。
+别处在等的事：「各项目里受阻、在等别处的任务，和别的项目里有待办、只剩尾巴的任务」里，这段对话做的正是某几条在等的事（比如那边把需求交给了这个会话来实现），在登记这件事的那条 op 里给 awaited_by 填那几条的任务号，它们会改成等这件事完成。某一条在等的事、待办的那步在对话里已经办成了，另给一条 update，id 填它的任务号，只给 unblock 或 todo_done，和一句 log 写办成了什么；那条标题说的事也就此全部办成、最近的记录里也没有别的要做了，同时给 status: done。只剩尾巴的，剩下的事在对话里全部办成了，给 status: done 和一句 log。拿不准不给。
 
 ` + statusRules + `
 进度 progress 按实际估一个 0 到 100 的数。用户提到期限时填 due（YYYY-MM-DD）。
@@ -723,8 +746,13 @@ const statusRules = `状态：
 - done：做完了。要改代码的事提交了就是 done，同时把这件事的提交号填进 commits（只能用给你的提交列表里的提交号）；推送、部署由程序核对，没上线的程序会留在进行中。不用改代码的事（排查、调研、回答清楚了）做完就是 done；但排查、调研、定方案只是为后面改代码做准备的，只算这件事的一步，方案写完、发布了也不标 done
 - cancelled：用户明确说不做了，同时给 cancel_reason
 只等对方：用户这边的活都做完了，剩下的只是对方去审核、注册、确认、答复，标 done，不留在 doing 等结果；log 写明做成了什么、还在等谁做什么。对方答复后用户还要做一小步的，原任务同样标 done，剩下那步另建一条（action 用 add）：status 给 planned，follows 填原任务号，标题写等到什么答复后做什么。主要的活要等对方答复才能做的不算，仍是 doing 加受阻；用户自己还要确认、验证、提交的也不算。
+尾巴：标题说的事已经做成，只剩下面这些的，不留在 doing：
+- 只剩转告别人、邮寄、归档这类事：标 done，log 写还剩什么
+- 现在能做的都做完了，下一步要到某一天才做（定了哪天切换、哪天恢复）：标 scheduled，start 填那天，stage 给 verify，到那天程序会改回 doing。那天之前还要问人、确认的，或者那天之后还要等结果的，也算，写进 log
+- 只剩等用户给资料、没有日子的：标 planned，stage 给 verify，log 写在等什么资料
+按这条移到 scheduled、planned 的（stage 是 verify），不算「已经开始做了」，资料给了、又接着做了才改回 doing。标题说的事还没做成的（功能没上线、要的效果还没有），不管剩谁做，仍是 doing。
 受阻：doing 的任务主要的活还没做完，自己推进不了、在等别的任务、别人操作或外部回复时，给 wait_note（一句短话说在等什么）或 wait_task（在等的任务号）；卡住的事解决了给 unblock。等用户自己确认、验证、提交不算受阻，用 stage 表示。
-待办：doing 的任务要用户自己做一步才能往下走时（部署、到后台确认、转告别人），给 todo，动词开头的一句短话，20 字以内，比如「部署后台服务」；已有的 todo 做完了给 todo_done，换成了别的就给新的 todo。只写对话或记录里明确说了要用户做的，没有就不给；等别人的写 wait_note，不写 todo。
+待办：doing 的任务要用户自己做一步才能往下走时（部署、到后台确认），给 todo，动词开头的一句短话，20 字以内，比如「部署后台服务」；已有的 todo 做完了给 todo_done，换成了别的就给新的 todo。只写对话或记录里明确说了要用户做的，没有就不给；等别人的写 wait_note，不写 todo。
 检查：对话里给这件事跑了代码审查（比如 /code-review）或 e2e 测试时给 checks，每种一条：kind 是 review 或 e2e；result 是 pass 或 fail。fail 只在测出了异常、还没处理时给：审查发现的问题没修也没说明不改，e2e 有用例因为程序的问题失败（被测的程序启动不了也算）；note 用一句话说没过在哪。没测出异常就给 pass：e2e 有一部分因为跟这次改动无关的环境问题测不了（弹窗挡住、本机数据没同步、依赖的其他服务没开），跑到的都没发现程序的问题，也给 pass，note 写哪些没测到。一条都没跑成的，当成没跑 e2e，不给。任务已有的 checks 里是 fail，对话里把那些问题修完了，或讲清理由决定不改，也给这种检查 pass，note 写怎么处理的，比如「2 处已修、2 处说明理由不改」。下面几种也算处理了，给 pass：问题改了、只是还没完全验证，note 写哪里没验证；讲清理由定下以后再处理（比如部署后再补数据），note 写什么时候做；剩下的只是建议、不会让程序出错，在等用户决定改不改。剩下的问题会让程序出错，或者要做的还没做完，仍给 fail。没跑审查、也没处理没过的问题就不给，不是每件事都要审查、跑 e2e。
 收尾：Claude 汇报做完了、用户说「完成了」「好了」「ok」「可以了」「结束」这类话时，对话里做的、已经办成的任务标成 done；受阻在等的事对话里已经办成了，给 unblock 并按实际改状态。不要等用户逐条点名。
 auto_done 为 true 的任务在等推送和部署，不要改它的状态和阶段。现有任务的状态跟对话对不上时，按上面的说明改正。
@@ -866,16 +894,21 @@ func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks
 
 // 不记成这个会话的任务，不然会话后面做的事会被记进那一条
 func (s *summarizer) settle(root string, awaiting []store.Task, at int64, o op, quiet bool) error {
-	i := slices.IndexFunc(awaiting, func(t store.Task) bool { return t.ID == o.ID })
+	t := awaiting[slices.IndexFunc(awaiting, func(t store.Task) bool { return t.ID == o.ID })]
 	// 等的是某条任务时由 resolveWaits 解除
-	unblock := o.Unblock && awaiting[i].WaitTask == 0
-	if !unblock && !o.TodoDone {
+	unblock := o.Unblock && t.WaitTask == 0
+	finished := t.Leftover() && o.Status == string(store.Done)
+	if !unblock && !o.TodoDone && !finished {
 		return nil
 	}
 	if quiet {
 		o.Log = ""
 	}
-	o = op{Action: o.Action, ID: o.ID, Unblock: unblock, TodoDone: o.TodoDone, Log: o.Log}
+	status := ""
+	if o.Status == string(store.Done) && t.WaitTask == 0 && (t.WaitNote == "" || unblock) && (t.Todo == "" || o.TodoDone) {
+		status = o.Status
+	}
+	o = op{Action: o.Action, ID: o.ID, Status: status, Unblock: unblock, TodoDone: o.TodoDone, Log: o.Log}
 	_, err := s.applyOp("", root, awaiting, nil, at, o)
 	return err
 }
@@ -997,7 +1030,12 @@ func (s *summarizer) applyOp(session, root string, tasks []store.Task, commits [
 			p.Todo = &o.Todo
 		}
 	}
-	if status == store.Scheduled && p.PlanStart == nil && (cur == nil || cur.PlanStart == "") {
+	if cur != nil && cur.StartedAt != 0 && p.Status != nil && (status == store.Planned || status == store.Scheduled) && o.Stage == string(store.Verify) {
+		g := store.Verify
+		p.Stage = &g
+	}
+	today := s.e.st.Now().Format("2006-01-02")
+	if status == store.Scheduled && p.PlanStart == nil && (cur == nil || cur.PlanStart == "" || p.Stage != nil && cur.PlanStart <= today) {
 		planned := store.Planned
 		p.Status, status = &planned, planned
 	}

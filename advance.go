@@ -163,6 +163,7 @@ func advance(st *store.Store, col *activity.Collector) {
 	reopenUnpushed(st)
 	reopenFailed(st, col)
 	leaveCommitStage(st)
+	resumeScheduled(st)
 	tasks, err := st.AutoTasks()
 	if err != nil {
 		log.Print(err)
@@ -170,6 +171,23 @@ func advance(st *store.Store, col *activity.Collector) {
 	}
 	for _, t := range tasks {
 		if err := advanceTask(st, col, t); err != nil {
+			log.Printf("task #%d: %v", t.ID, err)
+		}
+	}
+}
+
+func resumeScheduled(st *store.Store) {
+	tasks, err := st.Tasks("")
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	today, doing := st.Now().Format("2006-01-02"), store.Doing
+	for _, t := range tasks {
+		if t.Status != store.Scheduled || !t.Leftover() || t.PlanStart > today {
+			continue
+		}
+		if err := st.UpdateTask(t.ID, "", store.Patch{Status: &doing}); err != nil {
 			log.Printf("task #%d: %v", t.ID, err)
 		}
 	}

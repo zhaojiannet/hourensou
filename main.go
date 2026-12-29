@@ -38,7 +38,7 @@ var usage = `usage:
   hourensou version
 
 status: ` + strings.Join(store.StatusNames(), " | ") + `
-stage:  ` + strings.Join(store.Stages, " | ") + `   (doing only; push/deploy are set by hourensou itself)
+stage:  ` + strings.Join(store.Stages, " | ") + `   (doing only, or verify on a started planned/scheduled task; push/deploy are set by hourensou itself)
 wait:   --wait-task / --wait mark a doing task as blocked; --no-wait clears it
 todo:   the next step the user has to do on a doing task; --todo "" clears it
 dates:  YYYY-MM-DD`

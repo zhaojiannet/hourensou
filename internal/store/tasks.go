@@ -47,7 +47,6 @@ func ParseStatus(s string) (Status, error) {
 	return "", fmt.Errorf("unknown status %q, want %s", s, strings.Join(StatusNames(), "|"))
 }
 
-// Stage 是进行中的任务做到哪一步，只对 doing 有效。
 // Push、Deploy、Failed 只由程序按推送和构建结果设（advance.go），跟 AutoDone 一起出现。
 type Stage string
 
@@ -71,6 +70,10 @@ func ParseStage(s string) (Stage, error) {
 		return Stage(s), nil
 	}
 	return "", fmt.Errorf("unknown stage %q, want %s", s, strings.Join(Stages, "|"))
+}
+
+func (t Task) Leftover() bool {
+	return (t.Status == Planned || t.Status == Scheduled) && t.Stage == Verify
 }
 
 func (g Stage) program() bool { return g == Push || g == Deploy || g == Failed }
@@ -338,8 +341,8 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 		}
 		switch ns {
 		case Scheduled:
-			if t.PlanStart == "" {
-				return errors.New("status scheduled needs --start YYYY-MM-DD")
+			if t.PlanStart != "" && p.PlanStart == nil && p.Stage != nil && *p.Stage == Verify && t.PlanStart <= time.Unix(now, 0).Format("2006-01-02") {
+				return errors.New("status scheduled with --stage verify needs a new --start YYYY-MM-DD")
 			}
 		case Doing:
 			if t.StartedAt == 0 {
@@ -363,7 +366,11 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 			}
 		}
 		if ns != Doing {
-			t.WaitTask, t.WaitNote, t.Todo, t.Stage = 0, "", "", Dev
+			t.WaitTask, t.WaitNote, t.Todo = 0, "", ""
+			leftover := (ns == Planned || ns == Scheduled) && t.Stage == Verify && t.StartedAt != 0 && (p.Stage != nil || was != Doing)
+			if !leftover {
+				t.Stage = Dev
+			}
 		}
 		t.Status = ns
 		logStatus = ns
@@ -377,7 +384,10 @@ func apply(tx *sql.Tx, t *Task, p Patch, session string, at, now int64) error {
 	if t.Status != Doing && t.Todo != "" {
 		return errors.New("--todo only applies to status doing")
 	}
-	if t.Status != Doing && t.Stage != Dev {
+	if t.Status == Scheduled && t.PlanStart == "" {
+		return errors.New("status scheduled needs --start YYYY-MM-DD")
+	}
+	if t.Status != Doing && t.Stage != Dev && !(t.Leftover() && t.StartedAt != 0) {
 		return errors.New("--stage only applies to status doing")
 	}
 
