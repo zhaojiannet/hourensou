@@ -612,8 +612,7 @@ type msgView struct {
 	Cleared int
 	// From 是提交人 IP 在访客页起的名字，没起名就是 IP；模板只在本机打开时显示
 	IP, From string
-	// At 是新增或收到回复的时间，比这个浏览器上次打开反馈页时新的在列表上亮红点
-	At int64
+	At       int64
 }
 
 func (sn *snapshot) msgView(l *Lang, m store.Message) msgView {
@@ -654,6 +653,9 @@ func (sn *snapshot) msgView(l *Lang, m store.Message) msgView {
 	switch {
 	case linked && t.Status == store.Done:
 		v.Kind, v.Status = "done", l.T("done")
+		if m.DeliveredAt > 0 {
+			v.At = 0
+		}
 	case linked && t.Status == store.Cancelled:
 		v.Kind, v.Status = "sched", l.T("st_cancelled")
 	case m.RepliedAt > 0 && linked:

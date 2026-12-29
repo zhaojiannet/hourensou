@@ -444,6 +444,56 @@ func TestNavCarriesLatestMessageTimeForRedDot(t *testing.T) {
 	}
 }
 
+func TestDoneMessagesDoNotLightRedDot(t *testing.T) {
+	f := setup(t)
+	now := f.server.now()
+	add := func(task int64, ago time.Duration) string {
+		f.st.Now = func() time.Time { return now.Add(-ago) }
+		if _, err := f.st.AddMessage(store.Message{Body: "x", TaskID: task}); err != nil {
+			t.Fatal(err)
+		}
+		return itoa(now.Add(-ago).Unix())
+	}
+	has := func(want string) bool {
+		_, body := f.do(t, "GET", "/zh/message", nil, "pw")
+		return strings.Contains(body, want)
+	}
+	open := add(f.ids["blocked"], 3*time.Hour)
+	done := add(f.ids["late"], 2*time.Hour)
+	f.st.Now = func() time.Time { return now }
+	f.st.UpdateTask(f.ids["late"], "s1", store.Patch{Status: ptr(store.Done)})
+	if !has(`data-msg-at="`+done+`"`) || !has(`data-item-at="`+done+`"`) {
+		t.Error("还没人收到的反馈，任务完成了也要亮")
+	}
+	if err := f.st.AckAll(store.ReadOnPage); err != nil {
+		t.Fatal(err)
+	}
+	if !has(`data-msg-at="`+open+`"`) || !has(`data-item-at="`+open+`"`) {
+		t.Error("导航的红点只看还没办完的反馈")
+	}
+	if has(`data-item-at="` + done + `"`) {
+		t.Error("已完成的反馈在列表里不亮红点")
+	}
+	if !has(`data-msg-all="` + done + `"`) {
+		t.Error("记已读的时间要算上已完成的，不然任务重新打开后看过的又亮")
+	}
+
+	cancelled := add(f.ids["member"], time.Hour)
+	f.st.Now = func() time.Time { return now }
+	f.st.UpdateTask(f.ids["member"], "s1", store.Patch{Status: ptr(store.Cancelled), Reason: ptr("不做了")})
+	if err := f.st.AckAll(store.ReadOnPage); err != nil {
+		t.Fatal(err)
+	}
+	if !has(`data-msg-at="`+cancelled+`"`) || !has(`data-item-at="`+cancelled+`"`) {
+		t.Error("任务取消了的反馈照常亮")
+	}
+
+	onDone := add(f.ids["done"], 0)
+	if !has(`data-msg-at="`+onDone+`"`) || !has(`data-item-at="`+onDone+`"`) {
+		t.Error("挂到早就完成的任务上的新反馈还没办，要亮")
+	}
+}
+
 func TestMessageStatusFollowsLinkedTask(t *testing.T) {
 	f := setup(t)
 	add := func(task int64, reply bool) store.Message {

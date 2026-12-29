@@ -160,7 +160,7 @@ if (msgLink) {
         dot.title = dot.dataset.newTitle;
       }
     }
-    localStorage.setItem(key, String(at));
+    localStorage.setItem(key, msgLink.dataset.msgAll);
   } else msgLink.querySelector('[data-msg-dot]').hidden = at <= seen;
 }
 

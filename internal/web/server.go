@@ -215,10 +215,9 @@ type layout struct {
 	Local bool
 	Body  any
 	// Share 是这一页给同事用的地址，本机打开时是局域网地址；为空表示没找到局域网地址
-	Share   string
-	SharePW bool
-	// MsgAt 是反馈最后一次新增或收到回复的时间，比这个浏览器上次打开反馈页时新，就在导航的反馈上亮红点
-	MsgAt int64
+	Share         string
+	SharePW       bool
+	MsgAt, MsgAll int64
 }
 
 func (s *Server) lastUpdate() (int64, error) {
@@ -272,8 +271,8 @@ func (s *Server) renderPulse(w http.ResponseWriter, r *http.Request, l *Lang, st
 		}
 		data.Updated = l.T("updated", "t", text)
 	}
-	if t, err := s.st.LatestMessageAt(); err == nil {
-		data.MsgAt = t
+	if open, all, err := s.st.LatestMessageAt(); err == nil {
+		data.MsgAt, data.MsgAll = open, all
 	}
 	var buf bytes.Buffer
 	if err := s.pages[page].ExecuteTemplate(&buf, "layout", data); err != nil {

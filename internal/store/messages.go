@@ -167,11 +167,13 @@ func (s *Store) LinkMessage(m Message, taskID int64, project string) error {
 	return err
 }
 
-// LatestMessageAt 返回反馈最后一次新增或收到回复的时间，没有反馈时为 0。
-func (s *Store) LatestMessageAt() (int64, error) {
-	var t int64
-	err := s.db.QueryRow(`SELECT COALESCE(MAX(MAX(created_at, replied_at)), 0) FROM messages`).Scan(&t)
-	return t, err
+func (s *Store) LatestMessageAt() (open, all int64, err error) {
+	err = s.db.QueryRow(`SELECT
+  COALESCE(MAX(CASE WHEN t.status = ? AND t.done_at >= m.created_at AND m.delivered_at > 0
+    THEN 0 ELSE MAX(m.created_at, m.replied_at) END), 0),
+  COALESCE(MAX(MAX(m.created_at, m.replied_at)), 0)
+FROM messages m LEFT JOIN tasks t ON t.id = m.task_id`, Done).Scan(&open, &all)
+	return open, all, err
 }
 
 func (s *Store) messages(q string, args ...any) ([]Message, error) {
