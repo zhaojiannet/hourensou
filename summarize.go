@@ -832,6 +832,8 @@ func jsonList(vs []string) string {
 // session 为空表示不是某个会话里的事（每天复查、resolveWait），不改任务记的会话；at 为 0 表示用现在的时间。
 func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks []store.Task, commits []commit, at int64, ops []op, awaiting []store.Task) []applied {
 	var done []applied
+	// 要在执行前判断：执行到清待办那条时，这个会话可能还没记上不公开的任务
+	quiet := s.touchesPrivate(session, tasks, ops)
 	log.Printf("%s (%s): %d ops", label, filepath.Base(root), len(ops))
 	for _, o := range ops {
 		o.Source = store.MapSources(o.Source, cfg.Renamed)
@@ -839,7 +841,7 @@ func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks
 			return slices.ContainsFunc(ts, func(t store.Task) bool { return t.ID == o.ID })
 		}
 		if o.Action == "update" && !has(tasks) && has(awaiting) {
-			if err := s.settle(session, root, awaiting, at, o); err != nil {
+			if err := s.settle(root, awaiting, at, o, quiet); err != nil {
 				log.Printf("%s: settle #%d: %v", label, o.ID, err)
 			}
 			continue
@@ -863,31 +865,38 @@ func (s *summarizer) apply(cfg config.Config, label, session, root string, tasks
 }
 
 // 不记成这个会话的任务，不然会话后面做的事会被记进那一条
-func (s *summarizer) settle(session, root string, awaiting []store.Task, at int64, o op) error {
+func (s *summarizer) settle(root string, awaiting []store.Task, at int64, o op, quiet bool) error {
 	i := slices.IndexFunc(awaiting, func(t store.Task) bool { return t.ID == o.ID })
 	// 等的是某条任务时由 resolveWaits 解除
 	unblock := o.Unblock && awaiting[i].WaitTask == 0
 	if !unblock && !o.TodoDone {
 		return nil
 	}
-	private, err := s.e.st.PrivateSessions()
-	if err != nil {
-		return err
-	}
-	if slices.Contains(private, session) {
+	if quiet {
 		o.Log = ""
 	}
 	o = op{Action: o.Action, ID: o.ID, Unblock: unblock, TodoDone: o.TodoDone, Log: o.Log}
-	_, err = s.applyOp("", root, awaiting, nil, at, o)
+	_, err := s.applyOp("", root, awaiting, nil, at, o)
 	return err
 }
 
+func (s *summarizer) touchesPrivate(session string, tasks []store.Task, ops []op) bool {
+	private, err := s.e.st.PrivateSessions()
+	if err != nil {
+		log.Printf("private sessions: %v", err)
+		return true
+	}
+	return slices.Contains(private, session) || slices.ContainsFunc(tasks, func(t store.Task) bool {
+		return t.Private && slices.ContainsFunc(ops, func(o op) bool { return o.ID == t.ID || o.Follows == t.ID })
+	})
+}
+
 // 剩下那步排在后面：执行时原任务要已经是完成，follows 才记得上
-func existingOnly(ops []op) []op {
+func existingOnly(ops []op, tasks []store.Task) []op {
 	var updates, rest []op
 	done := map[int64]bool{}
 	for _, o := range ops {
-		if o.Action == "update" {
+		if o.Action == "update" && slices.ContainsFunc(tasks, func(t store.Task) bool { return t.ID == o.ID }) {
 			updates = append(updates, o)
 			done[o.ID] = done[o.ID] || o.Status == string(store.Done)
 		}

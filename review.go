@@ -144,7 +144,7 @@ func (s *summarizer) reviewTasks(ctx context.Context, cfg config.Config, root st
 	if err := askModel(ctx, s.run, cfg.SummarizeModel(), reviewSystem, b.String(), summarySchema, &res); err != nil {
 		return fmt.Errorf("review: %w", err)
 	}
-	ops := existingOnly(res.Ops)
+	ops := existingOnly(res.Ops, tasks)
 	s.scrubMoney(ctx, cfg, "review", ops)
 	s.apply(cfg, "review", "", root, tasks, commits, 0, ops, nil)
 	return nil

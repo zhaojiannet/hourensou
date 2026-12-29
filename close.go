@@ -141,9 +141,7 @@ func (s *summarizer) closeSession(ctx context.Context, cfg config.Config, sessio
 		if err := askModel(ctx, s.run, cfg.SummarizeModel(), closeSystem, b.String(), summarySchema, &res); err != nil {
 			return fmt.Errorf("close: %w", err)
 		}
-		ops := slices.DeleteFunc(existingOnly(res.Ops), func(o op) bool {
-			return o.Action == "update" && !slices.ContainsFunc(ts, func(t store.Task) bool { return t.ID == o.ID })
-		})
+		ops := existingOnly(res.Ops, ts)
 		s.scrubMoney(ctx, cfg, "close "+session, ops)
 		s.apply(cfg, "close "+session, session, root, ts, commits, 0, ops, nil)
 	}

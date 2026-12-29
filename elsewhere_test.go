@@ -113,3 +113,39 @@ func TestReviewFinishesWaitingTaskAndKeepsLeftoverStep(t *testing.T) {
 		}
 	}
 }
+
+func TestSettleBeforePrivateTaskInSameBatchKeepsLogOut(t *testing.T) {
+	e := testEnv(t)
+	blog, notes := t.TempDir(), t.TempDir()
+	doing, private := store.Doing, true
+	open, _ := e.st.AddTask(blog, "s0", store.Patch{Title: ptrS("公开的页面"), Status: &doing, Todo: ptrS("补发订阅确认信")})
+	hidden, _ := e.st.AddTask(notes, "s0", store.Patch{Title: ptrS("保密的合同"), Status: &doing, Private: &private})
+	s, _ := testSummarizer(t, e, func(string) (string, error) {
+		return fmt.Sprintf(`{"ops":[{"action":"update","id":%d,"todo_done":true,"log":"保密的合同谈完，确认信已发"},
+{"action":"update","id":%d,"progress":50,"log":"谈到一半"}]}`, open, hidden), nil
+	})
+	writeTranscript(t, s, "s1", notes, e.st.Now().Add(-5*time.Minute), "接着谈合同")
+	s.tick(context.Background())
+	if tk, _ := e.st.Task(open); tk.Todo != "" {
+		t.Fatalf("应清掉待办: %+v", tk)
+	}
+	logs, _ := e.st.Logs(open)
+	for _, l := range logs {
+		if strings.Contains(l.Text, "保密") {
+			t.Fatalf("清待办排在前面时也不能带出不公开任务的内容: %+v", logs)
+		}
+	}
+}
+
+func TestLeftoverStepOfUnknownTaskIsDropped(t *testing.T) {
+	tasks := []store.Task{{ID: 1}}
+	ops := existingOnly([]op{
+		{Action: "update", ID: 9, Status: "done"},
+		{Action: "add", Status: "planned", Title: "没给模型看过的", Follows: 9},
+		{Action: "add", Status: "planned", Title: "剩下的一步", Follows: 1},
+		{Action: "update", ID: 1, Status: "done"},
+	}, tasks)
+	if len(ops) != 2 || ops[0].ID != 1 || ops[1].Title != "剩下的一步" {
+		t.Fatalf("只留下给模型看过的任务和它剩下的一步: %+v", ops)
+	}
+}
